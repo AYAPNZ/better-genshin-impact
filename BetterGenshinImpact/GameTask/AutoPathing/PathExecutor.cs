@@ -800,11 +800,28 @@ public partial class PathExecutor
 
     public async Task FaceTo(WaypointForTrack waypoint)
     {
-        Point2f position;
-        using (var screen = _runtime.CaptureToRectArea())
+        Point2f position = default;
+        // 遮挡时短暂重抓，得到当前位置后才计算目标朝向。
+        for (int attempt = 0; attempt <= 4; attempt++)
         {
-            position = await GetPosition(screen, waypoint);
+            if (attempt > 0)
+            {
+                await _runtime.Delay(100, ct);
+            }
+
+            using var screen = _runtime.CaptureToRectArea();
+            (position, _) = await GetPositionAndTime(screen, waypoint, allowPreviousPosition: false);
+            if (position != default)
+            {
+                break;
+            }
         }
+
+        if (position == default)
+        {
+            return;
+        }
+
         var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
         Logger.LogDebug("朝向点，位置({x2},{y2})", $"{waypoint.GameX:F1}", $"{waypoint.GameY:F1}");
         await WaitUntilRotatedTo(targetOrientation, 2);
@@ -822,10 +839,21 @@ public partial class PathExecutor
 
         Point2f position;
         int additionalTimeInMs;
-        using (var initialScreen = _runtime.CaptureToRectArea())
+        Point2f prevNotTooFarPosition = default;
+        int distanceTooFarRetryCount = 0;
+        while (true)
         {
-            (position, additionalTimeInMs) = await GetPositionAndTime(initialScreen, waypoint);
+            using var initialScreen = _runtime.CaptureToRectArea();
+            (position, additionalTimeInMs) = await GetPositionAndTime(initialScreen, waypoint,
+                allowPreviousPosition: false, stopOnPositionLoss: true);
+            if (position != default)
+            {
+                break;
+            }
+
+            await RetryPosition(initialScreen, position, 0);
         }
+
         var targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
         Logger.LogDebug("粗略接近途经点，位置({x2},{y2})", $"{waypoint.GameX:F1}", $"{waypoint.GameY:F1}");
         await WaitUntilRotatedTo(targetOrientation, 5);
@@ -834,8 +862,9 @@ public partial class PathExecutor
         var fastMode = false;
         var prevPositions = new List<Point2f>();
         var fastModeColdTime = DateTime.MinValue;
-        var prevNotTooFarPosition = position;
-        int num = 0, distanceTooFarRetryCount = 0, consecutiveRotationCountBeyondAngle = 0;
+        prevNotTooFarPosition = position;
+        int num = 0, consecutiveRotationCountBeyondAngle = 0;
+        bool waitingForPosition = false;
         // 连续偏角>5°持续状态的起始时间（配合帧数下限使用，替代原纯帧计数）
         DateTime beyondAngleStartTime = DateTime.MinValue;
         var hurryOnState = new HurryOnState();
@@ -848,7 +877,7 @@ public partial class PathExecutor
         var hurryFrameInterval = Math.Clamp(PartyConfig.HurryOnFrameInterval, 5, hurryFrameIntervalUpper);
         while (!ct.IsCancellationRequested)
         {
-            if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+            if (!waitingForPosition && !InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
             {
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
             }
@@ -865,16 +894,15 @@ public partial class PathExecutor
             EndJudgment(screen);
 
             // position = await GetPosition(screen, waypoint);
-             (position, additionalTimeInMs) = await GetPositionAndTime(screen, waypoint);
-             if (additionalTimeInMs>0)
-             {
-                 if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
-                 {
-                     InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
-                 }
+            (position, additionalTimeInMs) = await GetPositionAndTime(screen, waypoint,
+                allowPreviousPosition: false, stopOnPositionLoss: true);
+            if (position == default)
+            {
+                waitingForPosition = true;
+                await RetryPosition(screen, position, 0);
+                continue;
+            }
 
-                 additionalTimeInMs = additionalTimeInMs + 1000;//当做起步补偿
-             }
             var distance = Navigation.GetDistance(waypoint, position);
             Debug.WriteLine($"接近目标点中，距离为{distance}");
             if (distance < 4)
@@ -885,48 +913,23 @@ public partial class PathExecutor
 
             if (distance > 500)
             {
-                if (pathExecutorSuspend.CheckAndResetSuspendPoint())
-                {
-                    throw new RetryNoCountException("可能暂停导致路径过远，重试一次此路线！");
-                }
-                else
-                {
-                    distanceTooFarRetryCount++;
-                    if (distanceTooFarRetryCount > 50)
-                    {
-                        if (position == new Point2f())
-                        {
-                            throw new HandledException("重试多次后，当前点位无法被识别，放弃此路径！");
-                        }
-                        else
-                        {
-                            Logger.LogWarning($"距离过远（{position.X},{position.Y}）->（{waypoint.X},{waypoint.Y}）={distance}，重试多次后仍然失败，放弃此路径点！");
-                            throw new HandledException("目标距离过远，可能是当前点位无法识别，放弃此路径！");
-                        }
-                    }
-                    else
-                    {
-                        // 取余减少日志输出频率
-                        if (distanceTooFarRetryCount % 5 == 0)
-                        {
-                            Logger.LogWarning($"距离过远（{position.X},{position.Y}）->（{waypoint.X},{waypoint.Y}）={distance}，重试");
-                        }
-                        // 取余减少判断频率
-                        if (distanceTooFarRetryCount % 10 == 0)
-                        {
-                            await ResolveAnomalies(screen);
-                            Logger.LogInformation($"重置到上次正确识别的坐标 ({prevNotTooFarPosition.X},{prevNotTooFarPosition.Y})");
-                            Navigation.SetPrevPosition(prevNotTooFarPosition.X, prevNotTooFarPosition.Y);
-                            // 淡入淡出特效
-                            await _runtime.Delay(500, ct);
-                        }
-                        await _runtime.Delay(50, ct);
-                        continue;
-                    }
-                }
-            } else
+                await RetryPosition(screen, position, distance);
+                continue;
+            }
+
+            prevNotTooFarPosition = position;
+            if (waitingForPosition || additionalTimeInMs > 0)
             {
-                prevNotTooFarPosition = position;
+                if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
+                {
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+                }
+
+                waitingForPosition = false;
+                if (additionalTimeInMs > 0)
+                {
+                    additionalTimeInMs += 1000; // 当做起步补偿
+                }
             }
 
             // 非攀爬状态下，检测是否卡死（脱困触发器）
@@ -1107,6 +1110,55 @@ public partial class PathExecutor
 
         // 抬起w键
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+
+        // 初始定位和赶路中的拒识，沿用距离过远的重试计数及异常处理。
+        async Task RetryPosition(ImageRegion screen, Point2f rejectedPosition, double distance)
+        {
+            if (pathExecutorSuspend.CheckAndResetSuspendPoint())
+            {
+                throw new RetryNoCountException("可能暂停导致路径过远，重试一次此路线！");
+            }
+
+            distanceTooFarRetryCount++;
+            if (distanceTooFarRetryCount > 50)
+            {
+                if (rejectedPosition == default)
+                {
+                    throw new HandledException("重试多次后，当前点位无法被识别，放弃此路径！");
+                }
+
+                Logger.LogWarning($"距离过远（{rejectedPosition.X},{rejectedPosition.Y}）->（{waypoint.X},{waypoint.Y}）={distance}，重试多次后仍然失败，放弃此路径点！");
+                throw new HandledException("目标距离过远，可能是当前点位无法识别，放弃此路径！");
+            }
+
+            // 取余减少日志输出和异常界面检查的频率。
+            if (distanceTooFarRetryCount % 5 == 0)
+            {
+                if (rejectedPosition == default)
+                {
+                    Logger.LogWarning("小地图当前位置未识别，重试");
+                }
+                else
+                {
+                    Logger.LogWarning($"距离过远（{rejectedPosition.X},{rejectedPosition.Y}）->（{waypoint.X},{waypoint.Y}）={distance}，重试");
+                }
+            }
+
+            if (distanceTooFarRetryCount % 10 == 0)
+            {
+                await ResolveAnomalies(screen);
+                if (prevNotTooFarPosition != default)
+                {
+                    Logger.LogInformation($"重置到上次正确识别的坐标 ({prevNotTooFarPosition.X},{prevNotTooFarPosition.Y})");
+                    Navigation.SetPrevPosition(prevNotTooFarPosition.X, prevNotTooFarPosition.Y);
+                }
+
+                // 淡入淡出特效
+                await _runtime.Delay(500, ct);
+            }
+
+            await _runtime.Delay(50, ct);
+        }
     }
 
     private async Task UseElementalSkill()
@@ -1334,13 +1386,20 @@ public partial class PathExecutor
     }
     //
     public bool GetPositionAndTimeSuspendFlag = false;
-    private async Task<(Point2f point,int additionalTimeInMs)> GetPositionAndTime(ImageRegion imageRegion, WaypointForTrack waypoint)
+    // 赶路时遇到拒识立即停止前进，调用方可要求以新定位替代历史坐标。
+    private async Task<(Point2f point,int additionalTimeInMs)> GetPositionAndTime(
+        ImageRegion imageRegion, WaypointForTrack waypoint, bool allowPreviousPosition = true, bool stopOnPositionLoss = false)
     {
         
         var position = Navigation.GetPosition(imageRegion, waypoint.MapName, waypoint.MapMatchMethod);
         int time = 0;
-        if (position == new Point2f())
+        if (position == default)
         {
+            if (stopOnPositionLoss)
+            {
+                InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+            }
+
             if (!Bv.IsInMainUi(imageRegion))
             {
                 Logger.LogDebug("小地图位置定位失败，且当前不是主界面，进入异常处理");
@@ -1348,7 +1407,7 @@ public partial class PathExecutor
             }
         }
 
-        var distance = Navigation.GetDistance(waypoint, position);
+        var distance = position == default ? 0 : Navigation.GetDistance(waypoint, position);
         //中途暂停过，地图未识别到
         if (position is {X:0,Y:0} && GetPositionAndTimeSuspendFlag)
         {
@@ -1360,7 +1419,7 @@ public partial class PathExecutor
         {
             if (waypoint.Misidentification.HandlingMode == "previousDetectedPoint")
             {
-                if (prePosition != default)
+                if ((allowPreviousPosition || position != default) && prePosition != default)
                 {
                     position = prePosition;
                     Logger.LogInformation(@$"未识别到具体路径，取上次点位");
@@ -1398,7 +1457,7 @@ public partial class PathExecutor
            // }
 
         }
-        else
+        else if (position != default)
         {
             prePosition = position;
             preTime = DateTime.Now;

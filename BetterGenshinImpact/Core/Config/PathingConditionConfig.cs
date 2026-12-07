@@ -18,6 +18,18 @@ public partial class PathingConditionConfig : ObservableObject
 {
     [ObservableProperty]
     private string _mapMatchingMethod = "TemplateMatch";
+
+    // 默认使用新版物理边界视角识别算法。
+    [ObservableProperty]
+    private bool _useNewCameraOrientation = true;
+
+    // 视角置信度低于 0.2 时回退到灰度极坐标算法。
+    [ObservableProperty]
+    private bool _enableCameraOrientationGrayFallback = true;
+
+    // 模板匹配的局部定位遇到雪地、暴雪或沙暴时启用高通结构兜底。
+    [ObservableProperty]
+    private bool _useWeatherResilientMiniMapMatch = true;
     
     // 地图追踪条件配置
     [ObservableProperty]
