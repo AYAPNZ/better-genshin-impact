@@ -80,6 +80,89 @@ public sealed class SceneMiniMapWeatherTests
         Assert.InRange(result.WorldPos.DistanceTo(fixture.WorldPosition), 0, 2);
     }
 
+    /// <summary>只有打开开关、使用彩色图且有局部锚点时，SIFT 拒识才请求模板。</summary>
+    [Fact]
+    public void SiftWeatherFallbackIsLazyAndUsesWorldCoordinates()
+    {
+        using var fixture = new SceneFixture();
+        using var scene = new SyntheticSiftScene(fixture.Scene);
+        var anchor = scene.ConvertGenshinMapCoordinatesToImageCoordinates(fixture.WorldPosition + new Point2f(10, -15));
+        using var frame = fixture.RenderFrame(0.5, 135, neutral: true);
+        using var gray = frame.CvtColor(ColorConversionCodes.BGR2GRAY);
+        Assert.Equal(default, scene.MatchMiniMapWithSift(frame, anchor, enableWeatherFallback: false));
+        Assert.Equal(default, scene.MatchMiniMapWithSift(frame, default, enableWeatherFallback: true));
+        Assert.Equal(default, scene.MatchMiniMapWithSift(gray, anchor, enableWeatherFallback: true));
+        Assert.Equal(0, scene.TemplateRequests);
+
+        SceneBaseMapByTemplateMatch.MatchResult history = default;
+        BaseMapLayerByTemplateMatch? layer = null;
+        var hit = scene.MatchMiniMapWithSift(frame, anchor, ref history, enableWeatherFallback: true,
+            beforeWeatherMapLoad: () => layer = fixture.AddLayer(0));
+
+        var worldHit = scene.ConvertImageCoordinatesToGenshinMapCoordinates(hit);
+        Assert.True(worldHit.HasValue);
+        Assert.InRange(worldHit.Value.DistanceTo(fixture.WorldPosition), 0, 2);
+        Assert.NotNull(layer);
+        Assert.Same(layer, history.Layer);
+        Assert.Equal(1, scene.TemplateRequests);
+        Assert.Null(fixture.Scene.PrevSuccessResult.Layer);
+
+        // 完全相同的第二层加入后，应沿用首帧的已确认图层。
+        fixture.AddLayer(1);
+        var continued = scene.MatchMiniMapWithSift(frame, hit, ref history, enableWeatherFallback: true,
+            beforeWeatherMapLoad: () => throw new InvalidOperationException("模板已加载"));
+        Assert.InRange(continued.DistanceTo(hit), 0, 0.05);
+        Assert.Same(layer, history.Layer);
+        Assert.Null(fixture.Scene.PrevSuccessResult.Layer);
+
+        history = default;
+        Assert.Equal(default, scene.MatchMiniMapWithSift(frame, hit, ref history, enableWeatherFallback: true));
+        Assert.Null(history.Layer);
+    }
+
+    /// <summary>SIFT 命中时不创建模板场景，即使天气开关已经开启。</summary>
+    [Fact]
+    public void SuccessfulSiftDoesNotRequestTemplate()
+    {
+        using var fixture = new SceneFixture();
+        using var scene = new SyntheticSiftScene(fixture.Scene);
+        using var frame = fixture.RenderFrame(1, 0);
+        var descriptors = scene.Layers[0].TrainDescriptors;
+        scene.SiftMatcher.DetectAndCompute(frame, null!, out var keyPoints, descriptors);
+        var anchor = new Point2f(400, 500);
+        for (int i = 0; i < keyPoints.Length; i++)
+        {
+            keyPoints[i].Pt += anchor - new Point2f(frame.Width / 2f, frame.Height / 2f);
+        }
+
+        scene.Layers[0].TrainKeyPoints = keyPoints;
+
+        var hit = scene.MatchMiniMapWithSift(frame, anchor, enableWeatherFallback: true);
+
+        Assert.InRange(hit.DistanceTo(anchor), 0, 0.05);
+        Assert.Equal(0, scene.TemplateRequests);
+    }
+
+    /// <summary>SIFT 失配后，720p 的 BGRA 小地图也能走标准视口的天气匹配。</summary>
+    [Fact]
+    public void SiftWeatherFallbackAcceptsScaledBgra()
+    {
+        using var fixture = new SceneFixture();
+        fixture.AddLayer(0);
+        using var scene = new SyntheticSiftScene(fixture.Scene);
+        using var frame = fixture.RenderFrame(0.35, -35);
+        using var small = frame.Resize(new Size(141, 141), interpolation: InterpolationFlags.Area);
+        using var bgra = small.CvtColor(ColorConversionCodes.BGR2BGRA);
+        var anchor = scene.ConvertGenshinMapCoordinatesToImageCoordinates(fixture.WorldPosition + new Point2f(10, -15));
+
+        var hit = scene.MatchMiniMapWithSift(bgra, anchor, enableWeatherFallback: true);
+
+        var worldHit = scene.ConvertImageCoordinatesToGenshinMapCoordinates(hit);
+        Assert.True(worldHit.HasValue);
+        Assert.InRange(worldHit.Value.DistanceTo(fixture.WorldPosition), 0, 2);
+        Assert.Equal(1, scene.TemplateRequests);
+    }
+
     /// <summary>同结构楼层依次验证上一层保留、色度消歧与无依据拒识。</summary>
     [Theory]
     [InlineData(true, false, 1)]
@@ -221,5 +304,33 @@ public sealed class SceneMiniMapWeatherTests
         public SyntheticScene() : base(MapTypes.Teyvat, new Size(1000, 1000), new Point2f(500, 500), 1024, 1, 1)
         {
         }
+    }
+
+    /// <summary>使用不同底图比例和原点的 SIFT 场景，记录模板请求次数。</summary>
+    private sealed class SyntheticSiftScene : SceneBaseMap, IDisposable
+    {
+        /// <summary>合成的模板场景。</summary>
+        private readonly SyntheticScene _template;
+
+        /// <summary>局部定位真正请求模板地图的次数。</summary>
+        public int TemplateRequests { get; private set; }
+
+        /// <summary>用可被测试填充的真实 SIFT 层建立场景。</summary>
+        public SyntheticSiftScene(SyntheticScene template) :
+            base(MapTypes.Teyvat, new Size(1600, 1600), new Point2f(850, 720), 2048, 0, 0)
+        {
+            _template = template;
+            Layers = [new BaseMapLayer(this)];
+        }
+
+        /// <summary>通过生产匹配方法使用合成地图。</summary>
+        internal override SceneBaseMapByTemplateMatch GetWeatherTemplateMap()
+        {
+            TemplateRequests++;
+            return _template;
+        }
+
+        /// <summary>释放合成场景的 SIFT 描述子。</summary>
+        public void Dispose() => Layers[0].TrainDescriptors.Dispose();
     }
 }

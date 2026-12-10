@@ -37,6 +37,7 @@ using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Common.Exceptions;
 using BetterGenshinImpact.GameTask.Common.Map.Maps;
+using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.GameTask.AutoFight;
 using BetterGenshinImpact.GameTask.Runtime;
 
@@ -865,12 +866,24 @@ public partial class PathExecutor
         prevNotTooFarPosition = position;
         int num = 0, consecutiveRotationCountBeyondAngle = 0;
         bool waitingForPosition = false;
+        var positionLossWindow = new WalkPositionLossWindow();
+        var matchingMethod = string.IsNullOrEmpty(waypoint.MapMatchMethod)
+            ? _config.PathingConditionConfig.MapMatchingMethod
+            : waypoint.MapMatchMethod;
+        bool usesSiftMap = MapManager.GetMap(waypoint.MapName, matchingMethod) is not SceneBaseMapByTemplateMatch;
+        Func<ImageRegion, bool>? continueOnPositionLoss =
+            usesSiftMap && waypoint.MoveMode == MoveModeEnum.Walk.Code
+                ? TryContinueWalking
+                : null;
+        Action? beforeWeatherMapLoad = usesSiftMap ? PauseForWeatherMapLoad : null;
+        bool continuingWithoutPosition = false;
         // 连续偏角>5°持续状态的起始时间（配合帧数下限使用，替代原纯帧计数）
         DateTime beyondAngleStartTime = DateTime.MinValue;
         var hurryOnState = new HurryOnState();
 
         // 按下w，一直走
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
+        positionLossWindow.RecordPosition(Stopwatch.GetTimestamp());
         // 赶路帧间隔：始终使用配置值（5-150 钳制），不依赖是否配置赶路角色（空选也可用）
         // 选瓦雷莎时钳制上限 50ms：夜魂疾冲的 E 窗口检测依赖高频帧，间隔再大也不生效
         var hurryFrameIntervalUpper = _hurryOnAvatar == "瓦雷莎" ? 50 : 150;
@@ -894,10 +907,19 @@ public partial class PathExecutor
             EndJudgment(screen);
 
             // position = await GetPosition(screen, waypoint);
+            bool requireMainUi = continuingWithoutPosition;
+            continuingWithoutPosition = false;
             (position, additionalTimeInMs) = await GetPositionAndTime(screen, waypoint,
-                allowPreviousPosition: false, stopOnPositionLoss: true);
+                allowPreviousPosition: false, stopOnPositionLoss: true, continueOnPositionLoss: continueOnPositionLoss,
+                beforeWeatherMapLoad: beforeWeatherMapLoad, requireMainUi: requireMainUi);
             if (position == default)
             {
+                if (continuingWithoutPosition)
+                {
+                    await _runtime.Delay(Math.Min(hurryFrameInterval, 50), ct);
+                    continue;
+                }
+
                 waitingForPosition = true;
                 await RetryPosition(screen, position, 0);
                 continue;
@@ -913,11 +935,13 @@ public partial class PathExecutor
 
             if (distance > 500)
             {
+                positionLossWindow.Stop();
                 await RetryPosition(screen, position, distance);
                 continue;
             }
 
             prevNotTooFarPosition = position;
+            positionLossWindow.RecordPosition(Stopwatch.GetTimestamp());
             if (waitingForPosition || additionalTimeInMs > 0)
             {
                 if (!InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()))
@@ -1111,6 +1135,25 @@ public partial class PathExecutor
         // 抬起w键
         InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
 
+        // 遮挡期间沿上一次航向短走，超过安全范围立即走原有停步和重试流程。
+        bool TryContinueWalking(ImageRegion screen)
+        {
+            continuingWithoutPosition = positionLossWindow.CanContinue(Stopwatch.GetTimestamp(),
+                Navigation.GetDistance(waypoint, prevNotTooFarPosition),
+                !waitingForPosition && !ct.IsCancellationRequested &&
+                InputHub.Foreground.IsKeyDown(GIActions.MoveForward.ToActionKey().ToVK()) &&
+                Bv.GetMotionStatus(screen) == MotionStatus.Normal);
+            return continuingWithoutPosition;
+        }
+
+        // 首次读取大块天气底图可能超过续走窗口，读取前先停键。
+        void PauseForWeatherMapLoad()
+        {
+            positionLossWindow.Stop();
+            waitingForPosition = true;
+            InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
+        }
+
         // 初始定位和赶路中的拒识，沿用距离过远的重试计数及异常处理。
         async Task RetryPosition(ImageRegion screen, Point2f rejectedPosition, double distance)
         {
@@ -1216,7 +1259,14 @@ public partial class PathExecutor
 
             EndJudgment(screen);
 
-            position = await GetPosition(screen, waypoint);
+            (position, _) = await GetPositionAndTime(screen, waypoint,
+                allowPreviousPosition: false, stopOnPositionLoss: true);
+            if (position == default)
+            {
+                await _runtime.Delay(50, ct);
+                continue;
+            }
+
             if (Navigation.GetDistance(waypoint, position) < 2)
             {
                 Logger.LogDebug("已到达路径点");
@@ -1386,21 +1436,32 @@ public partial class PathExecutor
     }
     //
     public bool GetPositionAndTimeSuspendFlag = false;
-    // 赶路时遇到拒识立即停止前进，调用方可要求以新定位替代历史坐标。
+    // 赶路时拒识默认停步，地面步行可在有界窗口继续；调用方可要求以新定位替代历史坐标。
     private async Task<(Point2f point,int additionalTimeInMs)> GetPositionAndTime(
-        ImageRegion imageRegion, WaypointForTrack waypoint, bool allowPreviousPosition = true, bool stopOnPositionLoss = false)
+        ImageRegion imageRegion, WaypointForTrack waypoint, bool allowPreviousPosition = true, bool stopOnPositionLoss = false,
+        Func<ImageRegion, bool>? continueOnPositionLoss = null, Action? beforeWeatherMapLoad = null,
+        bool requireMainUi = false)
     {
-        
-        var position = Navigation.GetPosition(imageRegion, waypoint.MapName, waypoint.MapMatchMethod);
+        // 续走中的下一帧先检查主界面，菜单画面不再参与定位。
+        bool? inMainUi = requireMainUi ? Bv.IsInMainUi(imageRegion) : null;
+        var position = inMainUi == false
+            ? default
+            : Navigation.GetPosition(imageRegion, waypoint.MapName, waypoint.MapMatchMethod, beforeWeatherMapLoad);
         int time = 0;
         if (position == default)
         {
+            if (!GetPositionAndTimeSuspendFlag && continueOnPositionLoss != null &&
+                (inMainUi ??= Bv.IsInMainUi(imageRegion)) == true && continueOnPositionLoss(imageRegion))
+            {
+                return (default, 0);
+            }
+
             if (stopOnPositionLoss)
             {
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
             }
 
-            if (!Bv.IsInMainUi(imageRegion))
+            if (!(inMainUi ?? Bv.IsInMainUi(imageRegion)))
             {
                 Logger.LogDebug("小地图位置定位失败，且当前不是主界面，进入异常处理");
                 await ResolveAnomalies(imageRegion);

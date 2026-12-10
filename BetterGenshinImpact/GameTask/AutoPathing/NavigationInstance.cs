@@ -14,21 +14,34 @@ public class NavigationInstance
     private float _prevX = -1;
     private float _prevY = -1;
     private DateTime _captureTime = DateTime.MinValue;
+
+    /// <summary>连续天气兜底的地图和图层，随导航锚点重设。</summary>
+    private (SceneBaseMap? Map, SceneBaseMapByTemplateMatch.MatchResult Result) _weatherHistory;
+
     public void Reset()
     {
-        (_prevX, _prevY) = (-1, -1);
+        SetPrevPosition(-1, -1);
     }
     
     public void SetPrevPosition(float x, float y)
     {
         (_prevX, _prevY) = (x, y);
+        _weatherHistory = default;
     }
 
     public Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod)
     {
+        return GetPosition(imageRegion, mapName, mapMatchMethod, null);
+    }
+
+    /// <summary>首次天气模板加载前，允许正在步行的调用方先停步。</summary>
+    internal Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
+        Action? beforeWeatherMapLoad)
+    {
         using var colorMat = new Mat(imageRegion.SrcMat, MapAssets.Get(imageRegion).MimiMapRect);
         var captureTime = DateTime.UtcNow;
-        var p = MapManager.GetMap(mapName, mapMatchMethod).GetMiniMapPosition(colorMat, _prevX, _prevY);
+        var map = MapManager.GetMap(mapName, mapMatchMethod);
+        var p = MatchPositionWithWeatherHistory(map, colorMat, beforeWeatherMapLoad);
         if (p != default && captureTime > _captureTime)
         {
             (_prevX, _prevY) = (p.X, p.Y);
@@ -84,12 +97,31 @@ public class NavigationInstance
         {
             if (sceneMap is SceneBaseMapByTemplateMatch templateMap)
             {
+                _weatherHistory = default;
                 return templateMap.GetMiniMapPosition(colorMat, _prevX, _prevY, rank, out scale);
             }
 
             scale = null;
-            return sceneMap.GetMiniMapPosition(colorMat, _prevX, _prevY);
+            return MatchPositionWithWeatherHistory(sceneMap, colorMat);
         }
+    }
+
+    /// <summary>只在同一个 SIFT 地图的连续兜底帧间继承天气图层。</summary>
+    private Point2f MatchPositionWithWeatherHistory(ISceneMap map, Mat colorMat, Action? beforeWeatherMapLoad = null)
+    {
+        if (map is not SceneBaseMap { SupportsWeatherFallback: true } siftMap)
+        {
+            _weatherHistory = default;
+            return map.GetMiniMapPosition(colorMat, _prevX, _prevY);
+        }
+
+        if (_weatherHistory.Map != siftMap)
+        {
+            _weatherHistory = (siftMap, default);
+        }
+
+        return siftMap.MatchMiniMapWithSift(colorMat, new Point2f(_prevX, _prevY), ref _weatherHistory.Result,
+            beforeWeatherMapLoad: beforeWeatherMapLoad);
     }
 
     public Point2f GetPositionStableByCache(ImageRegion imageRegion, string mapName, string mapMatchingMethod, int cacheTimeMs = 900)

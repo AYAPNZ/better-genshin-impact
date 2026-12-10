@@ -20,10 +20,19 @@ public class MiniMapPreprocessor : IDisposable
         {
             bool useNew = CameraOrientationCalculator.UseNewAlgorithm;
             using var resized = ResizeForNewAlgorithm(miniMap, useNew);
-            var (src, mask) = _maskCalculator.Process1(resized ?? miniMap, recoverBrightTerrain: useNew);
+            if (useNew)
+            {
+                // 新版直接读取中心区域，避免定位掩膜屏蔽地形上的扇形边界。
+                var image = resized ?? miniMap;
+                const int size = MiniMapPreprocessorUtils.Size;
+                using var crop = new Mat(image, new Rect((image.Width - size) / 2, (image.Height - size) / 2, size, size));
+                return _coCalculator.PredictRotation(crop, null, useNew: true);
+            }
+
+            var (src, mask) = _maskCalculator.Process1(miniMap);
             using (src)
             {
-                return _coCalculator.PredictRotation(src, mask, useNew);
+                return _coCalculator.PredictRotation(src, mask, useNew: false);
             }
         }
     }
@@ -49,8 +58,10 @@ public class MiniMapPreprocessor : IDisposable
             var (src, mask) = _maskCalculator.Process1(resized ?? miniMap, recoverBrightTerrain);
             using (src)
             {
-                var (angle, confidence) = _coCalculator.PredictRotation(src, mask, useNew);
-                return _maskCalculator.Process2(confidence > 0.001f ? angle : null);
+                var (angle, confidence) = _coCalculator.PredictRotation(src, useNew ? null : mask, useNew);
+                // 新版仅在边界证据足够时按估计朝向去白。
+                bool removeWhiteSector = useNew ? confidence >= 0.20f : confidence > 0.001f;
+                return _maskCalculator.Process2(removeWhiteSector ? angle : null);
             }
         }
     }

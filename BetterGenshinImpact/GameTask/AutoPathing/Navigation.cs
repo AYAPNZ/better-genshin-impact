@@ -1,4 +1,4 @@
-﻿using BetterGenshinImpact.GameTask.AutoPathing.Model;
+using BetterGenshinImpact.GameTask.AutoPathing.Model;
 using BetterGenshinImpact.GameTask.Model.Area;
 using OpenCvSharp;
 using System;
@@ -40,6 +40,13 @@ public class Navigation
     public static Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod)
     {
         return _instance.GetPosition(imageRegion, mapName, mapMatchMethod);
+    }
+
+    /// <summary>获取位置，并在天气模板首次读盘前通知赶路调用方。</summary>
+    internal static Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
+        Action? beforeWeatherMapLoad)
+    {
+        return _instance.GetPosition(imageRegion, mapName, mapMatchMethod, beforeWeatherMapLoad);
     }
 
     /// <summary>

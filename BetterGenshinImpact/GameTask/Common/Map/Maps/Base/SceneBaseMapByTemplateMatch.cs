@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using BetterGenshinImpact.Core.Recognition.OpenCv.TemplateMatch;
+using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using OpenCvSharp;
 using BetterGenshinImpact.GameTask.Common.Map.MiniMap;
 using BetterGenshinImpact.Helpers;
@@ -44,6 +45,9 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
     }
     
     public MatchResult PrevSuccessResult;
+
+    /// <summary>是否已加载模板层，可供赶路时在首次加载前停步。</summary>
+    internal bool HasLoadedLayers => _layers.Count > 0;
 
     /// <summary>同一次局部定位的坐标、图层、SqDiff 门控及天气兜底数据。</summary>
     /// <param name="ImagePos">接受的图像坐标。</param>
@@ -188,24 +192,7 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
                     gate.Correlation, gate.Verifiable, false, 0f, 0f);
             }
 
-            bool accepted;
-            WeatherCandidate candidate;
-            // 旧图标规则可能把雪白地形大面积遮掉。只在天气重试且覆盖不足时重新提取。
-            float radius = mask.Width / 2f;
-            if (Cv2.CountNonZero(mask) < 0.25f * MathF.PI * radius * radius)
-            {
-                var (recovered, recoveredMask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat, recoverBrightTerrain: true);
-                using (recovered)
-                using (recoveredMask)
-                using (var recoveredContext = new MatchContext(recovered, recoveredMask))
-                {
-                    accepted = LocalMatchHighPassZncc(recoveredContext, anchorWorld, previous, out candidate);
-                }
-            }
-            else
-            {
-                accepted = LocalMatchHighPassZncc(context, anchorWorld, previous, out candidate);
-            }
+            bool accepted = MatchWeatherCandidate(colorMiniMapMat, mask, context, anchorWorld, previous, out var candidate);
 
             layerScale = null;
             Point2f fallbackPos = accepted ? ConvertGenshinMapCoordinatesToImageCoordinates(candidate.WorldPos) : default;
@@ -222,6 +209,66 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
                 candidate.Layer.LayerId, candidate.Layer.Floor, curResult.Confidence, gate.Correlation, gate.Verifiable,
                 true, candidate.FineScore, candidate.RoughIntraMargin);
         }
+    }
+
+    /// <summary>由 SIFT 拒识直接进入天气匹配，仅更新调用方的图层记录。</summary>
+    internal Point2f MatchLocalHighPassZnccFallback(Mat colorMiniMapMat, Point2f anchorImageCoord, ref MatchResult previous)
+    {
+        if (ConvertImageCoordinatesToGenshinMapCoordinates(anchorImageCoord) is not { } anchorWorld)
+        {
+            return default;
+        }
+
+        if (previous.Layer != null && previous.MapPos.DistanceTo(anchorWorld) > 0.5f)
+        {
+            previous = default;
+        }
+
+        // 统一天气模板的通道及视口尺寸，兼容 BGRA 截图与旧版视角预处理。
+        using var converted = colorMiniMapMat.Channels() == 4 ? colorMiniMapMat.CvtColor(ColorConversionCodes.BGRA2BGR) : null;
+        var color = converted ?? colorMiniMapMat;
+        var standardSize = MapAssets.MimiMapRect1080P.Size;
+        using var resized = color.Size() == standardSize ? null : color.Resize(standardSize);
+        var input = resized ?? color;
+        var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(input);
+        using (miniMap)
+        using (mask)
+        using (var context = new MatchContext(miniMap, mask))
+        {
+            if (!MatchWeatherCandidate(input, mask, context, anchorWorld, previous, out var candidate) ||
+                candidate.WorldPos.DistanceTo(anchorWorld) > 120f)
+            {
+                return default;
+            }
+
+            var position = ConvertGenshinMapCoordinatesToImageCoordinates(candidate.WorldPos);
+            if (position != default)
+            {
+                previous = new MatchResult { Layer = candidate.Layer, MapPos = candidate.WorldPos };
+            }
+
+            return position;
+        }
+    }
+
+    /// <summary>天气路径复用原掩膜，雪白地形遮挡过多时重新提取。</summary>
+    private bool MatchWeatherCandidate(Mat colorMiniMapMat, Mat mask, MatchContext context,
+        Point2f anchorWorld, MatchResult previous, out WeatherCandidate candidate)
+    {
+        // 旧图标规则可能把雪白地形大面积遮掉。只在天气重试且覆盖不足时重新提取。
+        float radius = mask.Width / 2f;
+        if (Cv2.CountNonZero(mask) < 0.25f * MathF.PI * radius * radius)
+        {
+            var (recovered, recoveredMask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat, recoverBrightTerrain: true);
+            using (recovered)
+            using (recoveredMask)
+            using (var recoveredContext = new MatchContext(recovered, recoveredMask))
+            {
+                return LocalMatchHighPassZncc(recoveredContext, anchorWorld, previous, out candidate);
+            }
+        }
+
+        return LocalMatchHighPassZncc(context, anchorWorld, previous, out candidate);
     }
 
     /// <summary>从本次调用的原锚点重搜覆盖图层，对粗搜候选逐层精搜和消歧。</summary>

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using BetterGenshinImpact.Core.Recognition.OpenCv.Model;
@@ -197,6 +197,119 @@ public static class Feature2DExtensions
         speedTimer.DebugPrint();
         // 返回小地图在大地图中的中心坐标
         return transformedCenter[0];
+    }
+
+    /// <summary>用北朝上小地图的相似变换定位查询图中心。</summary>
+    internal static Point2f KnnMatchMiniMapSimilarity(this Feature2D feature2D, KeyPoint[] trainKeyPoints,
+        Mat trainDescriptors, Mat queryMat, float blockScale, Point2f? anchor = null)
+    {
+        if (trainDescriptors.Rows < 2 || queryMat.Empty())
+        {
+            return default;
+        }
+
+        using var queryDescriptors = new Mat();
+        feature2D.DetectAndCompute(queryMat, null!, out var queryKeyPoints, queryDescriptors);
+        if (queryDescriptors.Rows < 6)
+        {
+            return default;
+        }
+
+        var matcher = GetMatcher(anchor.HasValue ? DescriptorMatcherType.BruteForce : DescriptorMatcherType.FlannBased);
+        var matches = matcher.KnnMatch(queryDescriptors, trainDescriptors, k: 2);
+        var source = new List<Point2f>();
+        var destination = new List<Point2f>();
+        foreach (var pair in matches)
+        {
+            if (pair.Length == 2 && pair[0].Distance < 0.75 * pair[1].Distance)
+            {
+                source.Add(queryKeyPoints[pair[0].QueryIdx].Pt);
+                destination.Add(trainKeyPoints[pair[0].TrainIdx].Pt);
+            }
+        }
+
+        return EstimateMiniMapCenter(source.ToArray(), destination.ToArray(), queryMat.Size(), blockScale, anchor);
+    }
+
+    /// <summary>拟合并验证小地图到特征底图的平移、统一缩放和小角度旋转。</summary>
+    internal static Point2f EstimateMiniMapCenter(Point2f[] source, Point2f[] destination, Size querySize,
+        float blockScale, Point2f? anchor = null)
+    {
+        if (source.Length < 6)
+        {
+            return default;
+        }
+
+        using var from = Mat.FromArray(source);
+        using var to = Mat.FromArray(destination);
+        using var inliers = new Mat();
+        using var transform = Cv2.EstimateAffinePartial2D(from, to, inliers,
+            RobustEstimationAlgorithms.RANSAC, ransacReprojThreshold: 3.0);
+        if (transform.Empty())
+        {
+            return default;
+        }
+
+        double a = transform.At<double>(0, 0), b = transform.At<double>(1, 0);
+        double tx = transform.At<double>(0, 2), ty = transform.At<double>(1, 2);
+        double worldSpan = Math.Sqrt(a * a + b * b) * querySize.Width / blockScale;
+        double rotationDeg = Math.Atan2(b, a) * 180 / Math.PI;
+        if (!(worldSpan is >= 40 and <= 900) || Math.Abs(rotationDeg) > 10)
+        {
+            return default;
+        }
+
+        // 同一位置的不同 SIFT 方向描述子只算一个物理内点。
+        var distinctSource = new HashSet<Point2f>();
+        var distinctDestination = new HashSet<Point2f>();
+        double sumX = 0, sumY = 0, sumSquares = 0, squaredError = 0;
+        for (int i = 0; i < source.Length; i++)
+        {
+            if (inliers.At<byte>(i, 0) == 0 || distinctSource.Contains(source[i]) ||
+                !distinctDestination.Add(destination[i]))
+            {
+                continue;
+            }
+
+            distinctSource.Add(source[i]);
+            double x = source[i].X, y = source[i].Y;
+            double dx = a * x - b * y + tx - destination[i].X;
+            double dy = b * x + a * y + ty - destination[i].Y;
+            sumX += x;
+            sumY += y;
+            sumSquares += x * x + y * y;
+            squaredError += dx * dx + dy * dy;
+        }
+
+        int count = distinctSource.Count;
+        double rmsWorldError = count > 0 ? Math.Sqrt(squaredError / count) / blockScale : double.PositiveInfinity;
+        if (count < 6 || rmsWorldError > 2.5)
+        {
+            return default;
+        }
+
+        // 用相对视域的分布半径约束外推，允许中心落在正常单侧纹理之外。
+        double cx = querySize.Width / 2.0, cy = querySize.Height / 2.0;
+        double meanX = sumX / count, meanY = sumY / count;
+        double spreadSquared = sumSquares / count - meanX * meanX - meanY * meanY;
+        double offsetSquared = (cx - meanX) * (cx - meanX) + (cy - meanY) * (cy - meanY);
+        if (spreadSquared < Math.Pow(querySize.Width * 0.06, 2) || offsetSquared > 16 * spreadSquared)
+        {
+            return default;
+        }
+
+        var center = new Point2f((float)(a * cx - b * cy + tx), (float)(b * cx + a * cy + ty));
+        if (!float.IsFinite(center.X) || !float.IsFinite(center.Y))
+        {
+            return default;
+        }
+
+        // 弱/中等几何限制短跳变以防雪地错配污染锚点；高置信强几何放宽至 500 以兼容场景内相位之门/传送门。
+        bool wideSpread = spreadSquared >= Math.Pow(querySize.Width * 0.12, 2);
+        double maxStep = count >= 15 && wideSpread && rmsWorldError <= 1.5 && Math.Abs(rotationDeg) <= 5
+            ? 500
+            : (count < 9 || !wideSpread ? 60 : 120);
+        return anchor.HasValue && center.DistanceTo(anchor.Value) > maxStep * blockScale ? default : center;
     }
 
     public static Point2f KnnMatchLocal(

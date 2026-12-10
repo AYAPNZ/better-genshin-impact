@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.Core.Recognition.OpenCv.FeatureMatch;
+using BetterGenshinImpact.Service;
 using Microsoft.Extensions.Logging;
 using OpenCvSharp;
 
@@ -66,6 +67,9 @@ public abstract class SceneBaseMap : ISceneMap
     /// </summary>
     private List<BaseMapLayer> _layers = [];
     private readonly object _layersLock = new();
+
+    /// <summary>连续天气兜底的图层记录，独立于纯模板匹配的历史。</summary>
+    private SceneBaseMapByTemplateMatch.MatchResult _previousWeatherMatch;
 
     public List<BaseMapLayer> Layers
     {
@@ -160,12 +164,14 @@ public abstract class SceneBaseMap : ISceneMap
 
     public virtual Point2f GetMiniMapPosition(Mat greyMiniMapMat)
     {
+        _previousWeatherMatch = default;
         // 从表到里逐层匹配
         foreach (var layer in Layers)
         {
             try
             {
-                var result = SiftMatcher.KnnMatch(layer.TrainKeyPoints, layer.TrainDescriptors, greyMiniMapMat);
+                var result = SiftMatcher.KnnMatchMiniMapSimilarity(layer.TrainKeyPoints, layer.TrainDescriptors,
+                    greyMiniMapMat, _mapImageBlockWidthScale);
                 if (result != default)
                 {
                     return result;
@@ -182,9 +188,22 @@ public abstract class SceneBaseMap : ISceneMap
 
     public virtual Point2f GetMiniMapPosition(Mat greyMiniMapMat, float prevX, float prevY)
     {
-        if (prevX <= 0 && prevY <= 0)
+        return MatchMiniMapWithSift(greyMiniMapMat, new Point2f(prevX, prevY));
+    }
+
+    /// <summary>先做局部 SIFT，失败时按天气开关尝试模板兜底。</summary>
+    internal Point2f MatchMiniMapWithSift(Mat miniMap, Point2f anchor, bool? enableWeatherFallback = null) =>
+        MatchMiniMapWithSift(miniMap, anchor, ref _previousWeatherMatch, enableWeatherFallback);
+
+    /// <summary>局部定位沿用调用方的图层历史，使导航实例可以在重设锚点时清空历史。</summary>
+    internal Point2f MatchMiniMapWithSift(Mat miniMap, Point2f anchor,
+        ref SceneBaseMapByTemplateMatch.MatchResult weatherHistory, bool? enableWeatherFallback = null,
+        Action? beforeWeatherMapLoad = null)
+    {
+        if (!HasMiniMapAnchor(anchor.X, anchor.Y))
         {
-            return GetMiniMapPosition(greyMiniMapMat);
+            weatherHistory = default;
+            return GetMiniMapPosition(miniMap);
         }
 
         foreach (var layer in Layers)
@@ -194,12 +213,14 @@ public abstract class SceneBaseMap : ISceneMap
                 var (keyPoints, descriptors) = (layer.TrainKeyPoints, layer.TrainDescriptors);
                 if (SplitRow > 0 || SplitCol > 0)
                 {
-                    (keyPoints, descriptors) = layer.ChooseBlocks(prevX, prevY);
+                    (keyPoints, descriptors) = layer.ChooseBlocks(anchor.X, anchor.Y);
                 }
 
-                var result = SiftMatcher.KnnMatch(keyPoints, descriptors, greyMiniMapMat, null, DescriptorMatcherType.BruteForce);
+                var result = SiftMatcher.KnnMatchMiniMapSimilarity(keyPoints, descriptors, miniMap,
+                    _mapImageBlockWidthScale, anchor);
                 if (result != default)
                 {
+                    weatherHistory = default;
                     return result;
                 }
             }
@@ -209,8 +230,44 @@ public abstract class SceneBaseMap : ISceneMap
             }
         }
 
-        return default;
+        if (miniMap.Empty() || miniMap.Channels() < 3 || !SupportsWeatherFallback ||
+            (enableWeatherFallback ?? ConfigService.Config?.PathingConditionConfig.UseWeatherResilientMiniMapMatch) != true)
+        {
+            weatherHistory = default;
+            return default;
+        }
+
+        lock (_layersLock)
+        {
+            var templateMap = GetWeatherTemplateMap();
+            if (templateMap == null)
+            {
+                return default;
+            }
+
+            if (!templateMap.HasLoadedLayers)
+            {
+                beforeWeatherMapLoad?.Invoke();
+            }
+
+            var worldAnchor = ConvertImageCoordinatesToGenshinMapCoordinates(anchor);
+            var templateAnchor = templateMap.ConvertGenshinMapCoordinatesToImageCoordinates(worldAnchor);
+            var result = templateMap.MatchLocalHighPassZnccFallback(miniMap, templateAnchor, ref weatherHistory);
+            return ConvertGenshinMapCoordinatesToImageCoordinates(templateMap.ConvertImageCoordinatesToGenshinMapCoordinates(result));
+        }
     }
+
+    /// <summary>可在 SIFT 拒识后使用天气模板的地图。</summary>
+    internal bool SupportsWeatherFallback => this is not SceneBaseMapByTemplateMatch &&
+        Type is MapTypes.Teyvat or MapTypes.TheChasm or MapTypes.Enkanomiya;
+
+    /// <summary>仅在局部 SIFT 拒识后请求模板地图。</summary>
+    internal virtual SceneBaseMapByTemplateMatch? GetWeatherTemplateMap() =>
+        MapManager.GetMap(Type, "TemplateMatch") as SceneBaseMapByTemplateMatch;
+
+    /// <summary>判断小地图图像坐标是否包含可用的局部锚点。</summary>
+    protected static bool HasMiniMapAnchor(float x, float y) =>
+        float.IsFinite(x) && float.IsFinite(y) && (x > 0 || y > 0);
 
     #region 坐标系转换
 

@@ -42,7 +42,7 @@ public class CameraOrientationCalculator : IDisposable
     // 单侧边界的评分权重。
     private const float SingleSideWeight = 0.15f;
     // 逆混合亮度一致性的评分权重。
-    private const float GenerativeConsistencyWeight = 0.25f;
+    private const float GenerativeConsistencyWeight = 0.15f;
     // 亮度统计的最外半径。
     private const float GenInnerRadius = 65.0f;
     // 逆混合亮度分箱数。
@@ -186,7 +186,7 @@ public class CameraOrientationCalculator : IDisposable
         }
     }
 
-    public (float, float) PredictRotation(Mat src, Mat mask)
+    public (float, float) PredictRotation(Mat src, Mat? mask)
     {
         return PredictRotation(src, mask, UseNewAlgorithm);
     }
@@ -195,13 +195,20 @@ public class CameraOrientationCalculator : IDisposable
     internal static bool UseNewAlgorithm => ConfigService.Config?.PathingConditionConfig.UseNewCameraOrientation ?? true;
 
     /// <summary>按本帧选定的算法识别朝向，供预处理和离线回放共用。</summary>
-    internal (float, float) PredictRotation(Mat src, Mat mask, bool useNew)
+    internal (float, float) PredictRotation(Mat src, Mat? mask, bool useNew)
     {
-        return useNew ? PredictRotationCartesian(src, mask) : PredictRotationLegacy(src, mask);
+        if (useNew)
+        {
+            return PredictRotationCartesian(src, mask);
+        }
+
+        // 旧版重映射需要有效的掩膜图像，未提供时允许所有像素参与。
+        using var unmasked = mask is null ? new Mat(src.Rows, src.Cols, MatType.CV_8UC1, Scalar.All(0)) : null;
+        return PredictRotationLegacy(src, mask ?? unmasked!);
     }
 
     // 从三通道切向边界和内圈亮度恢复朝向。
-    private (float, float) PredictRotationCartesian(Mat src, Mat mask)
+    private (float, float) PredictRotationCartesian(Mat src, Mat? mask)
     {
         int channels = src.Channels();
         if (src.Empty() || src.Rows < Size || src.Cols < Size || src.Depth() != MatType.CV_8U || channels < 3)
@@ -434,7 +441,8 @@ public class CameraOrientationCalculator : IDisposable
         }
         float invGenSpan = 1.0f / MathF.Max(gMax - gMin, 0.15f);
 
-        // 双线索联合打分：3通道边界物理残差 + 1D 32-bin 逆 Alpha 亮度生成一致性
+        // 双线索联合打分：1D 亮度生成一致性仅在相同方向有边界证据时加分。
+        Span<float> edgeOnly = stackalloc float[ThetaLength];
         Span<float> edge360 = stackalloc float[ThetaLength];
         for (int t = 0; t < ThetaLength; t++)
         {
@@ -446,40 +454,23 @@ public class CameraOrientationCalculator : IDisposable
             float genNorm = Math.Clamp((sectorGen[t] - gMin) * invGenSpan, 0.0f, 1.0f);
             float l = scoreL[idxL];
             float r = scoreR[idxR];
-            edge360[t] = MathF.Sqrt(l * r) + SingleSideWeight * (l + r) + GenerativeConsistencyWeight * genNorm;
+            edgeOnly[t] = MathF.Sqrt(l * r) + SingleSideWeight * (l + r);
+            float gate = MathF.Min(1.0f, edgeOnly[t] / 0.05f);
+            edge360[t] = edgeOnly[t] + GenerativeConsistencyWeight * genNorm * gate;
         }
 
-        // 零分配 Catmull-Rom 2 倍循环上采样到 0.5° 网格（720 格）
-        Span<float> edgeScaled = stackalloc float[ScaledLength];
-        for (int i = 0; i < ThetaLength; i++)
-        {
-            int im1 = i == 0 ? ThetaLength - 1 : i - 1;
-            int ip1 = i + 1 == ThetaLength ? 0 : i + 1;
-            int ip2 = i + 2 >= ThetaLength ? i + 2 - ThetaLength : i + 2;
-
-            edgeScaled[i * 2] = edge360[i];
-            edgeScaled[i * 2 + 1] = (-edge360[im1] + 9.0f * edge360[i] + 9.0f * edge360[ip1] - edge360[ip2]) * 0.0625f;
-        }
-
-        // 循环 5 点平滑并寻找最大峰值
+        // 总分与纯边界分用同一套循环上采样和平滑，再从总分定位峰值。
         Span<float> smoothed = stackalloc float[ScaledLength];
+        Span<float> smoothedEdge = stackalloc float[ScaledLength];
+        SmoothAngularScores(edge360, smoothed);
+        SmoothAngularScores(edgeOnly, smoothedEdge);
         int maxIdx = 0;
         float maxVal = float.NegativeInfinity;
         for (int i = 0; i < ScaledLength; i++)
         {
-            float s = 0.0f;
-            for (int k = -2; k <= 2; k++)
+            if (smoothed[i] > maxVal)
             {
-                int j = i + k;
-                if (j < 0) j += ScaledLength;
-                else if (j >= ScaledLength) j -= ScaledLength;
-                s += edgeScaled[j] * SmoothKernel[k + 2];
-            }
-
-            smoothed[i] = s;
-            if (s > maxVal)
-            {
-                maxVal = s;
+                maxVal = smoothed[i];
                 maxIdx = i;
             }
         }
@@ -499,15 +490,64 @@ public class CameraOrientationCalculator : IDisposable
         if (degree < 0.0f) degree += 360.0f;
         else if (degree >= 360.0f) degree -= 360.0f;
 
-        float sumSmoothed = 0.0f;
+        // 在总分主峰的 ±1.5° 内取纯边界峰值，弱证据直接按边界分给出置信度。
+        float edgePeak = float.NegativeInfinity;
+        for (int offset = -3; offset <= 3; offset++)
+        {
+            int i = (maxIdx + offset + ScaledLength) % ScaledLength;
+            edgePeak = MathF.Max(edgePeak, smoothedEdge[i]);
+        }
+        if (edgePeak <= 0.015f)
+        {
+            return (degree, Math.Clamp(edgePeak, 0f, 1f));
+        }
+
+        // 用全圆边界均值衡量背景噪声，并用相隔至少 30° 的总分次峰衡量方向歧义。
+        float edgeSum = 0f;
+        float secondPeak = float.NegativeInfinity;
         for (int i = 0; i < ScaledLength; i++)
         {
-            sumSmoothed += smoothed[i];
+            edgeSum += MathF.Max(smoothedEdge[i], 0f);
+            int distance = Math.Abs(i - maxIdx);
+            if (distance >= 60 && distance <= ScaledLength - 60)
+            {
+                secondPeak = MathF.Max(secondPeak, smoothed[i]);
+            }
         }
-        float meanSmoothed = sumSmoothed / ScaledLength;
-        float dominance = maxVal > 0.06f ? (maxVal / (maxVal + meanSmoothed * 2.0f + 1e-4f)) * 0.6f : 0.0f;
-        float confidence = Math.Clamp(MathF.Max(maxVal, dominance), 0.0f, 1.0f);
+        float edgeMean = edgeSum / ScaledLength;
+        float marginRatio = MathF.Max(0f, (maxVal - secondPeak) / (maxVal + 1e-4f));
+        float dom = edgePeak > 0.03f ? (edgePeak / (edgePeak + edgeMean * 2.0f + 1e-4f)) * 0.70f : 0f;
+        dom *= 0.35f + 0.65f * MathF.Min(1.0f, marginRatio / 0.25f);
+        float confidence = Math.Clamp(MathF.Max(edgePeak, dom), 0f, 1f);
         return (degree, confidence);
+    }
+
+    // 零分配 Catmull-Rom 2 倍循环上采样到 0.5° 网格（720 格），再循环 5 点平滑。
+    private static void SmoothAngularScores(ReadOnlySpan<float> scores, Span<float> smoothed)
+    {
+        Span<float> scaled = stackalloc float[ScaledLength];
+        for (int i = 0; i < ThetaLength; i++)
+        {
+            int im1 = i == 0 ? ThetaLength - 1 : i - 1;
+            int ip1 = i + 1 == ThetaLength ? 0 : i + 1;
+            int ip2 = i + 2 >= ThetaLength ? i + 2 - ThetaLength : i + 2;
+
+            scaled[i * Scale] = scores[i];
+            scaled[i * Scale + 1] = (-scores[im1] + 9.0f * scores[i] + 9.0f * scores[ip1] - scores[ip2]) * 0.0625f;
+        }
+
+        for (int i = 0; i < ScaledLength; i++)
+        {
+            float sum = 0f;
+            for (int k = -2; k <= 2; k++)
+            {
+                int j = i + k;
+                if (j < 0) j += ScaledLength;
+                else if (j >= ScaledLength) j -= ScaledLength;
+                sum += scaled[j] * SmoothKernel[k + 2];
+            }
+            smoothed[i] = sum;
+        }
     }
 
     // 首次调用旧版算法时生成极坐标缓存。

@@ -1,4 +1,4 @@
-﻿using System.Collections.Generic;
+using System.Collections.Concurrent;
 using BetterGenshinImpact.GameTask.Common.Map.Maps.Base;
 using BetterGenshinImpact.Service;
 
@@ -6,7 +6,7 @@ namespace BetterGenshinImpact.GameTask.Common.Map.Maps;
 
 public static class MapManager
 {
-    private static readonly Dictionary<string, ISceneMap> _maps = new();
+    private static readonly ConcurrentDictionary<string, ISceneMap> _maps = new();
     private static readonly object LockObject = new();
 
     public static ISceneMap GetMap(string mapName, string matchingMethod)
