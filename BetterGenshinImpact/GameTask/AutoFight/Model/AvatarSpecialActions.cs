@@ -1336,26 +1336,33 @@ public static class AvatarSpecialAction
             TaskContext.Instance().DpiScale, noArrowRotationCts.Token);
         try
         {
-            // 不等待按 L 前的前置延时，直接打开编队界面。
-            InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-
             if (config.PaimonEndCheckEnabled)
             {
+                using var preCapture = CaptureToRectArea();
+                if (!AutoFightTask.IsPaimonVisible(preCapture.SrcMat))
+                {
+                    return false;
+                }
+
+                // 不等待按 L 前的前置延时，直接打开编队界面。
+                InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
                 Sleep(config.PaimonEndCheckDelayMs, ct);
                 using var paimonCapture = CaptureToRectArea();
-                if (Bv.IsInMainUi(paimonCapture))
+                if (AutoFightTask.IsPaimonVisible(paimonCapture.SrcMat))
                 {
                     // L 未打开编队界面，按 X 取消本次检查。
                     InputHub.Foreground.SimulateAction(GIActions.Drop);
                     return false;
                 }
 
-                // 派蒙头像消失即表示编队界面已成功打开；按要求不再等待后续黄条检测，
-                // 直接结束梦见月当前特化动作。先关闭编队界面，避免 finally 中按 E 时仍停留在菜单内。
+                // 派蒙头像消失即表示编队界面已成功打开；直接结束梦见月当前特化动作。
                 InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                Logger.LogInformation("梦见月瑞希特化：派蒙头像消失，直接退出当前特化");
+                Logger.LogInformation("梦见月瑞希特化：派蒙像素消失，直接退出当前特化");
                 return true;
             }
+
+            // 不等待按 L 前的前置延时，直接打开编队界面。
+            InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
 
             Sleep(config.DetectDelayTime, ct);
 
