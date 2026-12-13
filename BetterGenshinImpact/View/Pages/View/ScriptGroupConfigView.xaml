@@ -1578,10 +1578,10 @@
                             <StackPanel>
                                 <ui:Card Margin="16,16,16,12" Padding="16,12">
                                     <UniformGrid Columns="2">
-                                        <RadioButton GroupName="PathingFightEndMode" Content="{i18n:T 异步快速检测（新版）}"
-                                                     IsChecked="{Binding PathingConfig.AutoFightConfig.FinishDetectConfig.AsyncFightEndDetectEnabled, Mode=TwoWay}" />
-                                        <RadioButton GroupName="PathingFightEndMode" Content="{i18n:T 经典同步检测（旧版）}"
-                                                     IsChecked="{Binding PathingConfig.AutoFightConfig.FinishDetectConfig.AsyncFightEndDetectEnabled, Mode=TwoWay, Converter={StaticResource InverseBooleanConverter}}" />
+                                        <RadioButton Content="{i18n:T 异步快速检测（新版）}"
+                                                     IsChecked="{Binding PathingConfig.AutoFightConfig.FinishDetectConfig.AsyncFightEndDetectEnabled, Mode=TwoWay, Converter={StaticResource BooleanMatchConverter}, ConverterParameter=True}" />
+                                        <RadioButton Content="{i18n:T 经典同步检测（旧版）}"
+                                                     IsChecked="{Binding PathingConfig.AutoFightConfig.FinishDetectConfig.AsyncFightEndDetectEnabled, Mode=TwoWay, Converter={StaticResource BooleanMatchConverter}, ConverterParameter=False}" />
                                     </UniformGrid>
                                 </ui:Card>
                                 <StackPanel Visibility="{Binding PathingConfig.AutoFightConfig.FinishDetectConfig.AsyncFightEndDetectEnabled, Converter={StaticResource BooleanToVisibilityConverter}}">
