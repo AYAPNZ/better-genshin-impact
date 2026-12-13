@@ -1020,12 +1020,17 @@ public class AutoFightTask : ISoloTask
                 }
                 else
                 {
-                    using var reviveConfirmRa = paimonRa.Find(RecognitionAssets.Get("AutoFight", "Confirm", paimonRa));
-                    if (reviveConfirmRa.IsExist())
+                    async Task<bool> TryHandleRevivePopupAsync(ImageRegion frame)
                     {
+                        using var confirmBtn = frame.Find(RecognitionAssets.Get("AutoFight", "Confirm", frame));
+                        if (!confirmBtn.IsExist())
+                        {
+                            return false;
+                        }
+
                         Logger.LogInformation("派蒙模式：检测到复活弹窗，主动处理");
                         await Delay(100, ct);
-                        reviveConfirmRa.Click();
+                        confirmBtn.Click();
                         await Delay(300, ct);
 
                         using var popupCheck2 = CaptureToRectArea();
@@ -1034,6 +1039,12 @@ public class AutoFightTask : ISoloTask
                             Logger.LogInformation("派蒙模式：复活药可能在CD，点击取消关闭弹窗");
                             await Delay(200, ct);
                         }
+
+                        return true;
+                    }
+
+                    if (await TryHandleRevivePopupAsync(paimonRa))
+                    {
                         return false;
                     }
 
@@ -1048,10 +1059,8 @@ public class AutoFightTask : ISoloTask
                     }
                     else
                     {
-                        using var confirmRa = finalCheck.Find(RecognitionAssets.Get("AutoFight", "Confirm", finalCheck));
-                        if (confirmRa.IsExist())
+                        if (await TryHandleRevivePopupAsync(finalCheck))
                         {
-                            Logger.LogInformation("派蒙模式：识别到确认界面，可能是误判，继续战斗");
                             return false;
                         }
 

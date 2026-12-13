@@ -235,6 +235,36 @@ internal sealed class MapZoomExecutor
                 break;
             }
 
+            if (fallbackZoom is double nearZoom && nearZoom is >= 1.0d and <= 6.0d
+                && Math.Abs(nearZoom - targetZoom) <= 0.35d
+                && maxAllowedZoom is double maxZ && nearZoom > maxZ)
+            {
+                if (targetZoom > 1.15d && targetZoom < 5.85d)
+                {
+                    double observedBias = Math.Clamp(nearZoom - aimedZoom, -0.18d, 0.18d);
+                    lock (CalibLock)
+                    {
+                        _sliderBiasZoom = Math.Clamp(_sliderBiasZoom * 0.4 + observedBias * 0.6, -0.18d, 0.18d);
+                    }
+                }
+
+                if (nearZoom - targetZoom <= _settings.WheelZoomMaxDelta)
+                {
+                    double nudged = await AdjustByWheelAsync(
+                        nearZoom, targetZoom,
+                        () => TryReadZoomAfterTimeout(moveCursorOffSlider: false) ?? nearZoom,
+                        probe);
+                    if (IsZoomAtTarget(nudged, targetZoom, targetTolerance, maxAllowedZoom))
+                    {
+                        afterZoom = nudged;
+                        _logger.LogDebug(
+                            "[GeminiZoom] 滑块略超上限({Actual:0.00}>{Max:0.00})，滚轮微调到位({Nudged:0.00})",
+                            nearZoom, maxZ, nudged);
+                        break;
+                    }
+                }
+            }
+
             if (attempt == 0 && fallbackZoom is double observedZoom && Math.Abs(observedZoom - currentZoom) <= 0.08d)
             {
                 _logger.LogDebug("[GeminiZoom] 滑块拖动疑似被吞（target={Target:0.00} actual={Actual:0.00}），原地补拖一次",
