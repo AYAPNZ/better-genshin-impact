@@ -140,10 +140,7 @@ public partial class PathExecutor
     {
         // SuspendableDictionary;
         const string sdKey = "PathExecutor";
-        var sd = RunnerContext.Instance.SuspendableDictionary;
-        sd.Remove(sdKey);
-
-        RunnerContext.Instance.SuspendableDictionary.TryAdd(sdKey, pathExecutorSuspend);
+        RunnerContext.Instance.SuspendableDictionary[sdKey] = pathExecutorSuspend;
 
         if (!task.Positions.Any())
         {
@@ -164,6 +161,7 @@ public partial class PathExecutor
             return;
         }
 
+        _combatScenes!.PathingToken.Value = ct;
         InitializePathing(task);
         // 转换、按传送点分割路径
         var waypointsList = ConvertWaypointsForTrack(task.Positions, task);
@@ -181,6 +179,7 @@ public partial class PathExecutor
             {
                 try
                 {
+                    ct.ThrowIfCancellationRequested();
                     await ResolveAnomalies(); // 异常场景处理
 
                     // 如果首个点是非TP点位，强制设置在这个点位附近优先做局部匹配
@@ -193,6 +192,7 @@ public partial class PathExecutor
                     using var pickupWindow = new PickupWaypointApproachWindow();
                     for (var waypointIndex = 0; waypointIndex < waypoints.Count; waypointIndex++)
                     {
+                        ct.ThrowIfCancellationRequested();
                         pickupWindow.EnterPoint(waypointIndex);
                         var waypoint = waypoints[waypointIndex];
                         int? pickupResumeIndex = null;
@@ -256,6 +256,7 @@ public partial class PathExecutor
                                 await MoveToCore(observePickupPosition, waypoint, !isRouteRetry);
                             }
 
+                            ct.ThrowIfCancellationRequested();
                             await BeforeMoveCloseToTarget(waypoint);
 
                             if (IsTargetPoint(waypoint))
@@ -400,14 +401,16 @@ public partial class PathExecutor
                 finally
                 {
                     // 不管咋样，松开所有按键
-                    InputHub.Foreground.Keyboard.KeyUp(User32.VK.VK_W);
-                    InputHub.Foreground.Mouse.RightButtonUp();
-                    // 赶路技能可能按住冲刺键，重试时即使跳过赶路逻辑也必须释放。
+                    InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyUp);
                     InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
                     InputHub.Foreground.SimulateAction(GIActions.NormalAttack, KeyType.KeyUp);
                 }
             }
 
+            if (ct.IsCancellationRequested)
+            {
+                return;
+            }
         }
     }
 

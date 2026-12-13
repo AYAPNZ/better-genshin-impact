@@ -89,7 +89,7 @@ public class CombatScriptHandler : IActionHandler
                 return false;
             }
 
-            combatScenes.BeforeTask(ct);
+            combatScenes.PathingToken.Value = ct;
             if (pickup == null)
             {
                 await CombatScriptExecutor.ExecuteAsync(combatScript, ct, Logger, combatScenes);

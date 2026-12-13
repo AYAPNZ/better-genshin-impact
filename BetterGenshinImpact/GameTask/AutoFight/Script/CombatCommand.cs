@@ -1,6 +1,8 @@
+using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.Helpers;
+using BetterGenshinImpact.ViewModel.Pages;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -81,14 +83,17 @@ public class CombatCommand
     }
 
     public void Execute(CombatScenes combatScenes, CombatCommand? lastCommand = null)
+        => ExecuteWithSkillAttempt(combatScenes, lastCommand);
+
+    internal ESkillCdTracker.Attempt? ExecuteWithSkillAttempt(CombatScenes combatScenes, CombatCommand? lastCommand = null)
     {
         var avatar = ResolveAvatar(combatScenes, lastCommand);
         if (avatar == null)
         {
-            return;
+            return null;
         }
 
-        Execute(avatar);
+        return ExecuteWithSkillAttempt(avatar);
     }
 
     internal Avatar? ResolveAvatar(CombatScenes combatScenes, CombatCommand? lastCommand = null,
@@ -144,7 +149,9 @@ public class CombatCommand
     internal static double ParseSeconds(string value)
         => double.Parse(value, CultureInfo.InvariantCulture);
 
-    public void Execute(Avatar avatar)
+    public void Execute(Avatar avatar) => ExecuteWithSkillAttempt(avatar);
+
+    private ESkillCdTracker.Attempt? ExecuteWithSkillAttempt(Avatar avatar)
     {
         if (Method == Method.Skill)
         {
@@ -156,7 +163,7 @@ public class CombatCommand
                 // 快速跳过e
                 if (!avatar.IsSkillReady(true))
                 {
-                    return;
+                    return null;
                 }
             }
             else if (wait)
@@ -165,7 +172,7 @@ public class CombatCommand
                 avatar.WaitSkillCd().Wait();
             }
 
-            avatar.UseSkill(hold);
+            return avatar.UseSkillWithAttempt(hold);
         }
         else if (Method == Method.Burst)
         {
@@ -212,7 +219,7 @@ public class CombatCommand
             // 阿蕾奇诺普攻特化触发器：a(时间) 先试特化分派，命中（阿蕾奇诺 + A 动作）则执行特化状态机，不再走普通左移走位
             if (AvatarSpecialAction.ExecuteSpecializedAction(avatar, "A", avatar.Name, new ActionArgs(Ms: ms)))
             {
-                return;
+                return null;
             }
             avatar.Walk("a", ms);
         }
@@ -308,17 +315,33 @@ public class CombatCommand
         }
         else if (Method == Method.KeyDown)
         {
+            if (User32Helper.ToVk(Args![0]) == User32.VK.VK_E)
+            {
+                avatar.HeldSkillAttempt = ESkillCdTracker.BeginAttempt(avatar.Name);
+            }
             avatar.KeyDown(Args![0]);
         }
-        else if (Method == Method.KeyUp)
+        else if (Method == Method.KeyUp || Method == Method.KeyPress)
         {
-            avatar.KeyUp(Args![0]);
-            TryTriggerESkillCdCheck(avatar, Args![0]);
-        }
-        else if (Method == Method.KeyPress)
-        {
-            avatar.KeyPress(Args![0]);
-            TryTriggerESkillCdCheck(avatar, Args![0]);
+            var key = Args![0];
+            ESkillCdTracker.Attempt? skillAttempt = null;
+            if (User32Helper.ToVk(key) == User32.VK.VK_E)
+            {
+                if (Method == Method.KeyUp && avatar.HeldSkillAttempt is { } held &&
+                    ESkillCdTracker.IsCurrent(held) && InputHub.Foreground.IsKeyDown(KeyBindingsSettingsPageViewModel.MappingKey(User32.VK.VK_E)))
+                {
+                    skillAttempt = held;
+                }
+                skillAttempt ??= ESkillCdTracker.BeginAttempt(avatar.Name);
+            }
+            if (Method == Method.KeyUp) avatar.KeyUp(key);
+            else avatar.KeyPress(key);
+            if (skillAttempt != null)
+            {
+                avatar.HeldSkillAttempt = null;
+                TriggerESkillCdCheck(avatar, skillAttempt);
+                return skillAttempt;
+            }
         }
         else if (Method == Method.Scroll)
         {
@@ -332,6 +355,7 @@ public class CombatCommand
         {
             throw new NotImplementedException();
         }
+        return null;
     }
 
     /// <summary>
@@ -348,6 +372,12 @@ public class CombatCommand
         {
             return;
         }
+        TriggerESkillCdCheck(avatar, ESkillCdTracker.BeginAttempt(avatar.Name));
+    }
+
+    private static void TriggerESkillCdCheck(Avatar avatar, ESkillCdTracker.Attempt skillAttempt)
+    {
+        var ct = avatar.Ct;
 
         ESkillCdTracker.TriggerECheck(() =>
         {
@@ -356,10 +386,25 @@ public class CombatCommand
                 double cd = 0;
                 for (var attempt = 0; attempt < 4; attempt++)
                 {
-                    using var region = TaskControl.CaptureToRectArea();
-                    cd = avatar.AfterUseSkill(region);
+                    if (!ESkillCdTracker.IsCurrent(skillAttempt)) return null;
+                    ct.ThrowIfCancellationRequested();
+                    if (avatar.ManualSkillCd > 0 || skillAttempt.MeasuredUntil > DateTime.UtcNow)
+                    {
+                        cd = avatar.AfterUseSkill(skillAttempt);
+                    }
+                    else
+                    {
+                        var sampledAt = DateTime.UtcNow;
+                        using var region = TaskControl.CaptureToRectArea();
+                        if (avatar.IndexRect != default && !avatar.IsActive(region)) return null;
+                        cd = avatar.AfterUseSkill(skillAttempt, region, frameTime: sampledAt);
+                    }
                     if (cd > 0) break;
                     if (attempt < 3) Thread.Sleep(100);
+                }
+                if (avatar.ManualSkillCd > 0 && cd > 0)
+                {
+                    ESkillCdTracker.RecordEstimate(skillAttempt, cd);
                 }
                 return cd;
             }
@@ -371,6 +416,6 @@ public class CombatCommand
             {
                 return 0;
             }
-        }, avatar.Name, avatar.Ct);
+        }, skillAttempt, ct);
     }
 }

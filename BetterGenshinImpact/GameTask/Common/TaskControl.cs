@@ -4,6 +4,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using BetterGenshinImpact.Core.Simulator;
 using BetterGenshinImpact.Core.Script;
+using BetterGenshinImpact.GameTask.AutoFight.Script;
 using BetterGenshinImpact.GameTask.AutoGeniusInvokation.Exception;
 using BetterGenshinImpact.GameTask.Model.Area;
 using Fischless.GameCapture;
@@ -23,28 +24,31 @@ public class TaskControl
 
     public static void CheckAndSleep(int millisecondsTimeout)
     {
-        TrySuspend();
-        CheckAndActivateGameWindow();
+        var ct = ResolveWaitToken(default);
+        TrySuspend(ct);
+        CheckAndActivateGameWindow(ct);
 
         Thread.Sleep(millisecondsTimeout);
     }
 
     public static void Sleep(int millisecondsTimeout)
     {
+        var ct = ResolveWaitToken(default);
         NewRetry.Do(() =>
         {
-            TrySuspend();
-            CheckAndActivateGameWindow();
+            TrySuspend(ct);
+            CheckAndActivateGameWindow(ct);
         }, TimeSpan.FromSeconds(1), 100);
         Thread.Sleep(millisecondsTimeout);
     }
 
     public static void TrySuspend(CancellationToken cancellationToken = default)
     {
-        var effectiveCancellationToken = cancellationToken.CanBeCanceled
-            ? cancellationToken
-            : CancellationContext.Instance.Cts.Token;
-        App.GetService<INetworkHealthMonitor>()?.RequestCheck(effectiveCancellationToken);
+        var effectiveCancellationToken = ResolveWaitToken(cancellationToken);
+        if (CancellationContext.Instance.IsCurrentTaskExecution && CancellationContext.Instance.TryGetToken(out var taskToken))
+        {
+            App.GetService<INetworkHealthMonitor>()?.RequestCheck(taskToken);
+        }
         if (App.GetService<IPauseCoordinator>() is { } pauseCoordinator)
         {
             pauseCoordinator.WaitIfPaused(effectiveCancellationToken);
@@ -52,8 +56,21 @@ public class TaskControl
         }
     }
 
-    internal static void CheckAndActivateGameWindow()
+    private static CancellationToken ResolveWaitToken(CancellationToken preferred)
     {
+        if (preferred.CanBeCanceled) return preferred;
+        if (App.GetService<IRecoverySession>() is { IsCurrentRecoveryExecution: true } recovery)
+            return recovery.CurrentRecoveryToken;
+        return CancellationContext.Instance.IsCurrentTaskExecution
+            ? CancellationContext.Instance.ResolveToken()
+            : CancellationContext.Instance.CurrentFlowToken;
+    }
+
+    internal static void CheckAndActivateGameWindow() => CheckAndActivateGameWindow(CancellationToken.None);
+
+    internal static void CheckAndActivateGameWindow(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
         var window = TaskContext.Instance().Runtime?.Window;
         if (window is { RequiresForeground: false })
         {
@@ -82,6 +99,7 @@ public class TaskControl
         //未激活则尝试恢复窗口
         while (!SystemControl.IsGenshinImpactActiveByProcess())
         {
+            ct.ThrowIfCancellationRequested();
             if (count >= 10 && count % 10 == 0)
             {
                 Logger.LogInformation("多次尝试未恢复，尝试最小化后激活窗口！");
@@ -101,6 +119,7 @@ public class TaskControl
 
     public static void Sleep(int millisecondsTimeout, CancellationToken ct)
     {
+        ct = ResolveWaitToken(ct);
         if (ct.IsCancellationRequested)
         {
             throw new NormalEndException("取消自动任务");
@@ -119,7 +138,7 @@ public class TaskControl
             }
 
             TrySuspend(ct);
-            CheckAndActivateGameWindow();
+            CheckAndActivateGameWindow(ct);
         }, TimeSpan.FromSeconds(1), 100);
         Thread.Sleep(millisecondsTimeout);
         if (ct.IsCancellationRequested)
@@ -130,6 +149,7 @@ public class TaskControl
 
     public static async Task Delay(int millisecondsTimeout, CancellationToken ct)
     {
+        ct = ResolveWaitToken(ct);
         if (ct is { IsCancellationRequested: true })
         {
             throw new NormalEndException("取消自动任务");
@@ -148,7 +168,7 @@ public class TaskControl
             }
 
             TrySuspend(ct);
-            CheckAndActivateGameWindow();
+            CheckAndActivateGameWindow(ct);
         }, TimeSpan.FromSeconds(1), 100);
         await Task.Delay(millisecondsTimeout, ct);
         if (ct is { IsCancellationRequested: true })
@@ -184,12 +204,21 @@ public class TaskControl
     /// <param name="releaseLeftMouseBefore">是否在按下元素战技前先松开鼠标左键，避免输入冲突，默认 true</param>
     /// <param name="releaseLeftMouseDelayMs">松开鼠标左键后的缓冲时间（毫秒），默认 10ms</param>
     /// <param name="postKeyUpDelayMs">元素战技释放后的缓冲时间（毫秒），默认 50ms</param>
-    public static async Task SimulateHoldElementalSkillAsync(
+    public static Task SimulateHoldElementalSkillAsync(
         int holdMs,
         CancellationToken ct,
         bool releaseLeftMouseBefore = true,
         int releaseLeftMouseDelayMs = 10,
         int postKeyUpDelayMs = 50)
+        => SimulateHoldElementalSkillAsync(holdMs, ct, releaseLeftMouseBefore, releaseLeftMouseDelayMs, postKeyUpDelayMs, null);
+
+    internal static async Task<ESkillCdTracker.Attempt> SimulateHoldElementalSkillAsync(string avatarName, int holdMs, CancellationToken ct)
+    {
+        return (await SimulateHoldElementalSkillAsync(holdMs, ct, true, 10, 50, avatarName))!;
+    }
+
+    private static async Task<ESkillCdTracker.Attempt?> SimulateHoldElementalSkillAsync(int holdMs, CancellationToken ct,
+        bool releaseLeftMouseBefore, int releaseLeftMouseDelayMs, int postKeyUpDelayMs, string? avatarName)
     {
         if (releaseLeftMouseBefore)
         {
@@ -197,8 +226,10 @@ public class TaskControl
             await Delay(releaseLeftMouseDelayMs, ct);
         }
 
+        var attempt = avatarName == null ? null : ESkillCdTracker.BeginAttempt(avatarName);
         await SimulateHoldActionAsync(GIActions.ElementalSkill, holdMs, ct);   
         await Delay(postKeyUpDelayMs, ct);
+        return attempt;
     }
 
     /// <summary>
