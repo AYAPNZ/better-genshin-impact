@@ -1008,32 +1008,19 @@ public class AutoFightTask : ISoloTask
                     return false;
                 }
 
-                for (int attempt = 0; attempt < 2; attempt++)
+                Logger.LogInformation("打开编队界面检查战斗是否结束");
+                InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
+                await Delay(finishDetectConfig.PaimonEndCheckDelayMs, ct);
+
+                using var paimonRa = CaptureToRectArea();
+                if (IsPaimonVisible(paimonRa.SrcMat))
                 {
-                    if (attempt == 1)
-                    {
-                        using var preRa2 = CaptureToRectArea();
-                        if (!IsPaimonVisible(preRa2.SrcMat))
-                        {
-                            return false;
-                        }
-                    }
-
-                    Logger.LogInformation("打开编队界面检查战斗是否结束");
-                    InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                    await Delay(finishDetectConfig.PaimonEndCheckDelayMs, ct);
-
-                    using var paimonRa = CaptureToRectArea();
                     InputHub.Foreground.SimulateAction(GIActions.Drop);
-
-                    if (IsPaimonVisible(paimonRa.SrcMat))
-                    {
-                        Logger.LogInformation("派蒙模式：派蒙可见，未识别到战斗结束");
-                        break;
-                    }
-
-                    using var popupCheck = CaptureToRectArea();
-                    using var reviveConfirmRa = popupCheck.Find(RecognitionAssets.Get("AutoFight", "Confirm", popupCheck));
+                    Logger.LogInformation("派蒙模式：派蒙可见，未识别到战斗结束");
+                }
+                else
+                {
+                    using var reviveConfirmRa = paimonRa.Find(RecognitionAssets.Get("AutoFight", "Confirm", paimonRa));
                     if (reviveConfirmRa.IsExist())
                     {
                         Logger.LogInformation("派蒙模式：检测到复活弹窗，主动处理");
@@ -1050,25 +1037,28 @@ public class AutoFightTask : ISoloTask
                         return false;
                     }
 
-                    if (attempt == 0)
-                    {
-                        InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                        Logger.LogInformation("派蒙模式：首次检测到派蒙消失，200ms后二次复查");
-                        await Delay(200, ct);
-                        continue;
-                    }
+                    Logger.LogInformation("派蒙模式：首次检测到派蒙消失，200ms后二次复查");
+                    await Delay(200, ct);
 
                     using var finalCheck = CaptureToRectArea();
-                    using var confirmRa = finalCheck.Find(RecognitionAssets.Get("AutoFight", "Confirm", finalCheck));
-                    if (confirmRa.IsExist())
+                    if (IsPaimonVisible(finalCheck.SrcMat))
                     {
-                        Logger.LogInformation("派蒙模式：识别到确认界面，可能是误判，继续战斗");
-                        return false;
+                        InputHub.Foreground.SimulateAction(GIActions.Drop);
+                        Logger.LogInformation("派蒙模式：复查派蒙重新可见，未识别到战斗结束");
                     }
+                    else
+                    {
+                        using var confirmRa = finalCheck.Find(RecognitionAssets.Get("AutoFight", "Confirm", finalCheck));
+                        if (confirmRa.IsExist())
+                        {
+                            Logger.LogInformation("派蒙模式：识别到确认界面，可能是误判，继续战斗");
+                            return false;
+                        }
 
-                    Logger.LogInformation("派蒙模式：识别到战斗结束");
-                    InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                    return true;
+                        Logger.LogInformation("派蒙模式：识别到战斗结束");
+                        InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
+                        return true;
+                    }
                 }
             }
             else
