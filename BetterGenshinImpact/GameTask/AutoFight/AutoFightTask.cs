@@ -128,11 +128,7 @@ public class AutoFightTask : ISoloTask
         public bool SkipFightEndCheckWhenEnemyVisible = false;
         public double BlockCheckBeforeBattleSeconds = 0;
         public bool PaimonEndCheckEnabled = true;
-        public int PaimonEndCheckDelayMs = 150;
-        public bool PaimonDoubleCheckEnabled = true;
-        public int PaimonDoubleCheckDelayMs = 750;
-        public bool FastContinuousCheckEnabled = false;
-        public int FastContinuousCheckWaitMs = 0;
+        public int PaimonEndCheckDelayMs = 75;
         public int RotaryFactor = 6;
 
         // 保留仅传入结束检测配置的构造方式，兼容不持有完整 AutoFightParam 的调用方。
@@ -150,12 +146,8 @@ public class AutoFightTask : ISoloTask
             // 开战阻断时间（秒）限制在 0-10 之间，超出范围时修饰到对应上下限
             BlockCheckBeforeBattleSeconds = Math.Clamp(finishDetectConfig.BlockCheckBeforeBattleSeconds, 0, 10);
             PaimonEndCheckEnabled = finishDetectConfig.PaimonEndCheckEnabled;
-            // 派蒙检测延时（秒）限制在 0.05-1.0 之间
-            PaimonEndCheckDelayMs = (int)Math.Round(Math.Clamp(finishDetectConfig.PaimonEndCheckDelay, 0.05, 1.0) * 1000);
-            PaimonDoubleCheckEnabled = finishDetectConfig.PaimonDoubleCheckEnabled;
-            PaimonDoubleCheckDelayMs = Math.Clamp(finishDetectConfig.PaimonDoubleCheckDelayMs, 300, 3000);
-            FastContinuousCheckEnabled = finishDetectConfig.FastContinuousCheckEnabled;
-            FastContinuousCheckWaitMs = Math.Clamp(finishDetectConfig.FastContinuousCheckWaitMs, 0, 10000);
+            // 派蒙检测延时（秒）限制在 0.05-0.4 之间，超出范围时修饰到对应上下限
+            PaimonEndCheckDelayMs = (int)(Math.Clamp(finishDetectConfig.PaimonEndCheckDelay, 0.05, 0.4) * 1000);
         }
 
         public TaskFightFinishDetectConfig(AutoFightParam taskParam)
@@ -351,52 +343,6 @@ public class AutoFightTask : ISoloTask
         }
 
         // 战斗操作
-        using var continuousCts = CancellationTokenSource.CreateLinkedTokenSource(cts2.Token);
-        var continuousFightEnded = false;
-        var continuousCheckBusy = 0;
-        Task? continuousCheckTask = null;
-        if (_taskParam is { FightFinishDetectEnabled: true } && _finishDetectConfig.FastContinuousCheckEnabled)
-        {
-            var initialWaitMs = _finishDetectConfig.FastContinuousCheckWaitMs;
-            continuousCheckTask = Task.Run(async () =>
-            {
-                try
-                {
-                    if (initialWaitMs > 0)
-                    {
-                        await Delay(initialWaitMs, continuousCts.Token);
-                    }
-
-                    while (!continuousCts.IsCancellationRequested && !Volatile.Read(ref continuousFightEnded))
-                    {
-                        if (Interlocked.CompareExchange(ref continuousCheckBusy, 1, 0) == 0)
-                        {
-                            try
-                            {
-                                if (await CheckFightFinish(_finishDetectConfig, continuousCts.Token, 0, _finishDetectConfig.DetectDelayTime))
-                                {
-                                    Volatile.Write(ref continuousFightEnded, true);
-                                    break;
-                                }
-                            }
-                            finally
-                            {
-                                Interlocked.Exchange(ref continuousCheckBusy, 0);
-                            }
-                        }
-
-                        await Delay(150, continuousCts.Token);
-                    }
-                }
-                catch (OperationCanceledException) { }
-                catch (ObjectDisposedException) { }
-                catch (Exception ex)
-                {
-                    Logger.LogWarning(ex, "快速连续检查后台任务异常");
-                }
-            }, continuousCts.Token);
-        }
-
         var fightTask = Task.Run(async () =>
         {
             try
@@ -512,14 +458,8 @@ public class AutoFightTask : ISoloTask
                             break;
                         }
 
-                        if (Volatile.Read(ref continuousFightEnded))
-                        {
-                            fightEndFlag = true;
-                            break;
-                        }
-
                         #region Q前寻敌处理
-                        if (!_finishDetectConfig.FastContinuousCheckEnabled && _finishDetectConfig.RotateFindEnemyEnabled && _taskParam.CheckBeforeBurst && (command.Method == Method.Burst || command.Args.Contains("q") || command.Args.Contains("Q")))
+                        if (_finishDetectConfig.RotateFindEnemyEnabled && _taskParam.CheckBeforeBurst && (command.Method == Method.Burst || command.Args.Contains("q") || command.Args.Contains("Q")))
                         {
                             fightEndFlag = await CheckFightFinish(delayTime, detectDelayTime);
                         }
@@ -532,21 +472,15 @@ public class AutoFightTask : ISoloTask
                             countFight++;
                         }
 
-                        if (Volatile.Read(ref continuousFightEnded))
-                        {
-                            fightEndFlag = true;
-                            break;
-                        }
-
                         #region check动作触发战斗结束检测
-                        if (!_finishDetectConfig.FastContinuousCheckEnabled && command.Method == Method.Check && _taskParam.FightFinishDetectEnabled)
+                        if (command.Method == Method.Check && _taskParam.FightFinishDetectEnabled)
                         {
                             fightEndFlag = await CheckFightFinish(delayTime, detectDelayTime);
                         }
                         #endregion
 
                         lastFightName = command.Name;
-                        if (!fightEndFlag && !_finishDetectConfig.FastContinuousCheckEnabled && _taskParam is { FightFinishDetectEnabled: true })
+                        if (!fightEndFlag && _taskParam is { FightFinishDetectEnabled: true })
                         {
                             //处于最后一个位置，或者当前执行人和下一个人名字不一样的情况，满足一定条件(开启快速检查，并且检查时间大于0或人名存在配置)检查战斗
                             if (i == combatCommands.Count - 1
@@ -574,9 +508,8 @@ public class AutoFightTask : ISoloTask
                             }
                         }
 
-                        if (fightEndFlag || Volatile.Read(ref continuousFightEnded))
+                        if (fightEndFlag)
                         {
-                            fightEndFlag = true;
                             break;
                         }
                     }
@@ -596,11 +529,6 @@ public class AutoFightTask : ISoloTask
             }
             finally
             {
-                continuousCts.Cancel();
-                if (continuousCheckTask != null)
-                {
-                    try { await continuousCheckTask; } catch { }
-                }
                 InputHub.ReleaseAll();
                 FightStatusFlag = false;
             }
@@ -1071,123 +999,56 @@ public class AutoFightTask : ISoloTask
             }
 
             if (!finishDetectConfig.RotateFindEnemyEnabled)await Delay(delayTime, ct);
+            
+            // Logger.LogInformation("打开编队界面检查战斗是否结束，延时{detectDelayTime}毫秒检查", detectDelayTime);
+            Logger.LogInformation("打开编队界面检查战斗是否结束");
+            // 最终方案确认战斗结束
+            InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
 
             if (finishDetectConfig.PaimonEndCheckEnabled)
             {
-                using var preRa = CaptureToRectArea();
-                if (!IsPaimonVisible(preRa.SrcMat))
+                // 派蒙辅助检测：按L后等待PaimonEndCheckDelayMs，检测左上角派蒙头像是否可见
+                await Delay(finishDetectConfig.PaimonEndCheckDelayMs, ct);
+                using var paimonRa = CaptureToRectArea();
+                // 复用 Bv 的派蒙头像检测：左上四分之一 ROI 内模板匹配 PaimonMenu（派蒙头像），
+                // 命中即视为派蒙可见 → 按L未生效、编队界面未打开、战斗未结束
+                var paimonVisible = Bv.IsInMainUi(paimonRa);
+                if (paimonVisible)
                 {
+                    // 派蒙头像可见 → 编队界面未打开（按L未生效），战斗未结束，按X取消后提前跳出战斗结束检查
+                    Logger.LogInformation("派蒙头像可见，提前跳出战斗结束检查");
+                    // 按X取消编队界面（走统一按键配置，默认X，支持用户改键）
+                    InputHub.Foreground.SimulateAction(GIActions.Drop);
                     return false;
                 }
 
-                Logger.LogInformation("打开编队界面检查战斗是否结束");
-                InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                await Delay(finishDetectConfig.PaimonEndCheckDelayMs, ct);
-
-                using var paimonRa = CaptureToRectArea();
-                if (IsPaimonVisible(paimonRa.SrcMat))
-                {
-                    InputHub.Foreground.SimulateAction(GIActions.Drop);
-                    Logger.LogInformation("派蒙模式：派蒙可见，未识别到战斗结束");
-                }
-                else
-                {
-                    async Task<bool> TryHandleRevivePopupAsync(ImageRegion frame)
-                    {
-                        using var confirmBtn = frame.Find(RecognitionAssets.Get("AutoFight", "Confirm", frame));
-                        if (!confirmBtn.IsExist())
-                        {
-                            return false;
-                        }
-
-                        Logger.LogInformation("派蒙模式：检测到复活弹窗，主动处理");
-                        await Delay(100, ct);
-                        confirmBtn.Click();
-                        await Delay(300, ct);
-
-                        using var popupCheck2 = CaptureToRectArea();
-                        if (Bv.ClickCancelButton(popupCheck2))
-                        {
-                            Logger.LogInformation("派蒙模式：复活药可能在CD，点击取消关闭弹窗");
-                            await Delay(200, ct);
-                        }
-
-                        return true;
-                    }
-
-                    if (await TryHandleRevivePopupAsync(paimonRa))
-                    {
-                        return false;
-                    }
-
-                    if (finishDetectConfig.PaimonDoubleCheckEnabled)
-                    {
-                        InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                        Logger.LogInformation("派蒙模式：进行二次检测，延时 {DoubleDelay} ms", finishDetectConfig.PaimonDoubleCheckDelayMs);
-                        await Delay(finishDetectConfig.PaimonDoubleCheckDelayMs, ct);
-
-                        using var preRa2 = CaptureToRectArea();
-                        if (await TryHandleRevivePopupAsync(preRa2) || !IsPaimonVisible(preRa2.SrcMat))
-                        {
-                            return false;
-                        }
-
-                        InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                        await Delay(finishDetectConfig.PaimonEndCheckDelayMs, ct);
-
-                        using var paimonRa2 = CaptureToRectArea();
-                        if (IsPaimonVisible(paimonRa2.SrcMat))
-                        {
-                            InputHub.Foreground.SimulateAction(GIActions.Drop);
-                            Logger.LogInformation("派蒙模式：二次检查派蒙可见，未识别到战斗结束");
-                        }
-                        else if (await TryHandleRevivePopupAsync(paimonRa2))
-                        {
-                            return false;
-                        }
-                        else
-                        {
-                            Logger.LogInformation("派蒙模式：二次检查识别到战斗结束");
-                            InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                            return true;
-                        }
-                    }
-                    else
-                    {
-                        Logger.LogInformation("派蒙模式：识别到战斗结束");
-                        InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                        return true;
-                    }
-                }
+                // 派蒙头像已消失 → 战斗可能结束，等待剩余时间后检查黄条
+                await Delay(Math.Max(0, detectDelayTime - finishDetectConfig.PaimonEndCheckDelayMs), ct);
             }
             else
             {
-                // Logger.LogInformation("打开编队界面检查战斗是否结束，延时{detectDelayTime}毫秒检查", detectDelayTime);
-                Logger.LogInformation("打开编队界面检查战斗是否结束");
-                // 最终方案确认战斗结束
-                InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
                 await Delay(detectDelayTime, ct);
-
-                using var ra = CaptureToRectArea();
-                //判断整个界面是否有红色色块，如果有，则战继续，否则战斗结束
-                // 只提取橙色
-
-                var b3 = ra.SrcMat.At<Vec3b>(50, 790); //进度条颜色
-                var whiteTile = ra.SrcMat.At<Vec3b>(50, 768); //白块
-                InputHub.Foreground.SimulateAction(GIActions.Drop);
-                if (IsWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
-                    IsYellow(b3.Item2, b3.Item1, b3.Item0))
-                {
-                    Logger.LogInformation("识别到战斗结束");
-                    //取消正在进行的换队
-                    InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                    return true;
-                }
-
-                // Logger.LogInformation($"未识别到战斗结束yellow{b3.Item0},{b3.Item1},{b3.Item2}");
-                // Logger.LogInformation($"未识别到战斗结束white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
-                Logger.LogInformation($"未识别到战斗结束: yellow{b3.Item0},{b3.Item1},{b3.Item2};white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
             }
+
+            using var ra = CaptureToRectArea();
+            //判断整个界面是否有红色色块，如果有，则战继续，否则战斗结束
+            // 只提取橙色
+            
+            var b3 = ra.SrcMat.At<Vec3b>(50, 790); //进度条颜色
+            var whiteTile = ra.SrcMat.At<Vec3b>(50, 768); //白块
+            InputHub.Foreground.SimulateAction(GIActions.Drop);
+            if (IsWhite(whiteTile.Item2, whiteTile.Item1, whiteTile.Item0) &&
+                IsYellow(b3.Item2, b3.Item1, b3.Item0))
+            {
+                Logger.LogInformation("识别到战斗结束");
+                //取消正在进行的换队
+                InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
+                return true;
+            }
+
+            // Logger.LogInformation($"未识别到战斗结束yellow{b3.Item0},{b3.Item1},{b3.Item2}");
+            // Logger.LogInformation($"未识别到战斗结束white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
+            Logger.LogInformation($"未识别到战斗结束: yellow{b3.Item0},{b3.Item1},{b3.Item2};white{whiteTile.Item0},{whiteTile.Item1},{whiteTile.Item2}");
 
             if (finishDetectConfig.RotateFindEnemyEnabled)
             {
@@ -1201,19 +1062,6 @@ public class AutoFightTask : ISoloTask
             _lastFightFlagTime = DateTime.Now;
             return false;
         }
-    }
-
-    internal static bool IsPaimonVisible(Mat srcMat)
-    {
-        if (srcMat.Rows <= 32 || srcMat.Cols <= 67)
-        {
-            return false;
-        }
-
-        var pixel = srcMat.At<Vec3b>(32, 67);
-        return Math.Abs(pixel[0] - 143) <= 10
-               && Math.Abs(pixel[1] - 196) <= 10
-               && Math.Abs(pixel[2] - 233) <= 10;
     }
 
     static bool IsYellow(int r, int g, int b)

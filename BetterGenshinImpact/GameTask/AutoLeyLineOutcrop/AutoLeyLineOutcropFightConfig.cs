@@ -38,12 +38,8 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
         [ObservableProperty] private bool _checkBeforeBurst = false;
         [ObservableProperty] private bool _skipFightEndCheckWhenEnemyVisible = false;
         [ObservableProperty] private double _blockCheckBeforeBattleSeconds = 0;
-        [ObservableProperty] private bool _paimonEndCheckEnabled = true;
-        [ObservableProperty] private double _paimonEndCheckDelay = 0.15;
-        [ObservableProperty] private bool _paimonDoubleCheckEnabled = true;
-        [ObservableProperty] private int _paimonDoubleCheckDelayMs = 750;
-        [ObservableProperty] private bool _fastContinuousCheckEnabled = false;
-        [ObservableProperty] private int _fastContinuousCheckWaitMs = 0;
+        [ObservableProperty] private bool _paimonEndCheckEnabled = false;
+        [ObservableProperty] private double _paimonEndCheckDelay = 0.1;
     }
 
     [ObservableProperty] private FightFinishDetectConfig _finishDetectConfig = new();
@@ -87,10 +83,6 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
         FinishDetectConfig.BlockCheckBeforeBattleSeconds = source.FinishDetectConfig.BlockCheckBeforeBattleSeconds;
         FinishDetectConfig.PaimonEndCheckEnabled = source.FinishDetectConfig.PaimonEndCheckEnabled;
         FinishDetectConfig.PaimonEndCheckDelay = source.FinishDetectConfig.PaimonEndCheckDelay;
-        FinishDetectConfig.PaimonDoubleCheckEnabled = source.FinishDetectConfig.PaimonDoubleCheckEnabled;
-        FinishDetectConfig.PaimonDoubleCheckDelayMs = source.FinishDetectConfig.PaimonDoubleCheckDelayMs;
-        FinishDetectConfig.FastContinuousCheckEnabled = source.FinishDetectConfig.FastContinuousCheckEnabled;
-        FinishDetectConfig.FastContinuousCheckWaitMs = source.FinishDetectConfig.FastContinuousCheckWaitMs;
     }
 
     public AutoFightConfig ToAutoFightConfig()
@@ -132,11 +124,7 @@ public partial class AutoLeyLineOutcropFightConfig : ObservableObject
             SkipFightEndCheckWhenEnemyVisible = FinishDetectConfig.SkipFightEndCheckWhenEnemyVisible,
             BlockCheckBeforeBattleSeconds = FinishDetectConfig.BlockCheckBeforeBattleSeconds,
             PaimonEndCheckEnabled = FinishDetectConfig.PaimonEndCheckEnabled,
-            PaimonEndCheckDelay = FinishDetectConfig.PaimonEndCheckDelay,
-            PaimonDoubleCheckEnabled = FinishDetectConfig.PaimonDoubleCheckEnabled,
-            PaimonDoubleCheckDelayMs = FinishDetectConfig.PaimonDoubleCheckDelayMs,
-            FastContinuousCheckEnabled = FinishDetectConfig.FastContinuousCheckEnabled,
-            FastContinuousCheckWaitMs = FinishDetectConfig.FastContinuousCheckWaitMs
+            PaimonEndCheckDelay = FinishDetectConfig.PaimonEndCheckDelay
         };
 
         return config;

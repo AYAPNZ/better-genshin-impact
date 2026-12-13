@@ -667,7 +667,6 @@
                             </Grid>
 
                             <!-- 派蒙辅助检测 -->
-                            <!-- 开启快速连续检查模式下，战斗前不检测结束的时间 -->
                             <Grid Margin="16,0,16,16">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -675,63 +674,18 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                     <ui:TextBlock FontTypography="Body"
-                                                  Text="{i18n:T 开启快速连续检查模式下，战斗前不检测结束的时间（毫秒）}"
+                                                  Text="{i18n:T 派蒙辅助检测}"
                                                   TextWrapping="Wrap" />
                                     <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                  Text="{i18n:T 快速连续检测模式下，会在后台持续检查结束战斗，开战前这段时间不执行结束检测，默认0ms，过短可能导致漏怪，建议500ms以上}"
+                                                  Text="{i18n:T 按L后当派蒙头像可见时提前跳出战斗结束检测。默认开启。}"
                                                   TextWrapping="Wrap" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="1" Margin="0,0,36,0" HorizontalAlignment="Right">
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,6">
-                                        <ui:TextBlock FontSize="12"
-                                                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                      VerticalAlignment="Center"
-                                                      Margin="0,0,8,0"
-                                                      Text="{i18n:T 开启快速连续检查模式}" />
-                                        <ui:ToggleSwitch IsChecked="{Binding Config.AutoFightConfig.FinishDetectConfig.FastContinuousCheckEnabled, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <ui:NumberBox MinWidth="120"
-                                                  Value="{Binding Config.AutoFightConfig.FinishDetectConfig.FastContinuousCheckWaitMs, Mode=TwoWay}"
-                                                  ValidationMode="InvalidInputOverwritten"
-                                                  Minimum="0"
-                                                  Maximum="10000"
-                                                  SpinButtonPlacementMode="Hidden" />
-                                </StackPanel>
+                                <ui:ToggleSwitch Grid.Column="1"
+                                                 Margin="0,0,36,0"
+                                                 IsChecked="{Binding Config.AutoFightConfig.FinishDetectConfig.PaimonEndCheckEnabled, Mode=TwoWay}" />
                             </Grid>
 
-                            <!-- 派蒙检查模式（关闭走原版黄条读条检测，开启走派蒙检测+可选二次检查） -->
-                            <Grid Margin="16,0,16,16">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="Auto" />
-                                </Grid.ColumnDefinitions>
-                                <StackPanel Grid.Column="0" VerticalAlignment="Center">
-                                    <ui:TextBlock FontTypography="Body"
-                                                  Text="{i18n:T 派蒙检查模式（按键触发后检查延时，秒）}"
-                                                  TextWrapping="Wrap" />
-                                    <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                  Text="{i18n:T 派蒙模式：按下切换队伍后检测派蒙像素是否消失（关闭则走原版读条检测），单位：秒，默认0.15秒}"
-                                                  TextWrapping="Wrap" />
-                                </StackPanel>
-                                <StackPanel Grid.Column="1" Margin="0,0,36,0" HorizontalAlignment="Right">
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,6">
-                                        <ui:TextBlock FontSize="12"
-                                                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                      VerticalAlignment="Center"
-                                                      Margin="0,0,8,0"
-                                                      Text="{i18n:T 派蒙检查模式}" />
-                                        <ui:ToggleSwitch IsChecked="{Binding Config.AutoFightConfig.FinishDetectConfig.PaimonEndCheckEnabled, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <ui:NumberBox MinWidth="120"
-                                                  Value="{Binding Config.AutoFightConfig.FinishDetectConfig.PaimonEndCheckDelay, Mode=TwoWay}"
-                                                  ValidationMode="InvalidInputOverwritten"
-                                                  Minimum="0.05"
-                                                  Maximum="1.0"
-                                                  SpinButtonPlacementMode="Hidden" />
-                                </StackPanel>
-                            </Grid>
-
-                            <!-- 派蒙检查模式下的二次检查 -->
+                            <!-- 派蒙检测延时（勾选派蒙辅助检测后显示） -->
                             <Grid Margin="16,0,16,16"
                                   Visibility="{Binding Config.AutoFightConfig.FinishDetectConfig.PaimonEndCheckEnabled, Converter={StaticResource BooleanToVisibilityConverter}}">
                                 <Grid.ColumnDefinitions>
@@ -740,28 +694,20 @@
                                 </Grid.ColumnDefinitions>
                                 <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                     <ui:TextBlock FontTypography="Body"
-                                                  Text="{i18n:T 派蒙检查模式下的二次检查（间隔，毫秒）}"
+                                                  Text="{i18n:T 派蒙检测延时（秒）}"
                                                   TextWrapping="Wrap" />
                                     <ui:TextBlock Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                  Text="{i18n:T 默认750ms，过短可能无法二次检查，600ms左右是极限，出现两次读条即为成功二次检查}"
+                                                  Text="{i18n:T 按L后等待该时间再检测派蒙头像，默认为0.1秒}"
                                                   TextWrapping="Wrap" />
                                 </StackPanel>
-                                <StackPanel Grid.Column="1" Margin="0,0,36,0" HorizontalAlignment="Right">
-                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,0,0,6">
-                                        <ui:TextBlock FontSize="12"
-                                                      Foreground="{ui:ThemeResource TextFillColorTertiaryBrush}"
-                                                      VerticalAlignment="Center"
-                                                      Margin="0,0,8,0"
-                                                      Text="{i18n:T 二次检查}" />
-                                        <ui:ToggleSwitch IsChecked="{Binding Config.AutoFightConfig.FinishDetectConfig.PaimonDoubleCheckEnabled, Mode=TwoWay}" />
-                                    </StackPanel>
-                                    <ui:NumberBox MinWidth="120"
-                                                  Value="{Binding Config.AutoFightConfig.FinishDetectConfig.PaimonDoubleCheckDelayMs, Mode=TwoWay}"
-                                                  ValidationMode="InvalidInputOverwritten"
-                                                  Minimum="300"
-                                                  Maximum="3000"
-                                                  SpinButtonPlacementMode="Hidden" />
-                                </StackPanel>
+                                <ui:NumberBox Grid.Column="1"
+                                              MinWidth="120"
+                                              Margin="0,0,36,0"
+                                              Value="{Binding Config.AutoFightConfig.FinishDetectConfig.PaimonEndCheckDelay, Mode=TwoWay}"
+                                              ValidationMode="InvalidInputOverwritten"
+                                              Minimum="0.05"
+                                              Maximum="0.4"
+                                              SpinButtonPlacementMode="Hidden" />
                             </Grid>
 
                             <!-- 旋转寻找敌人位置：主开关 + 速度滑块 -->

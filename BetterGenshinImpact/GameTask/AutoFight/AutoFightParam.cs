@@ -27,11 +27,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
         public bool SkipFightEndCheckWhenEnemyVisible = false;
         public double BlockCheckBeforeBattleSeconds = 0;
         public bool PaimonEndCheckEnabled = true;
-        public double PaimonEndCheckDelay = 0.15;
-        public bool PaimonDoubleCheckEnabled = true;
-        public int PaimonDoubleCheckDelayMs = 750;
-        public bool FastContinuousCheckEnabled = false;
-        public int FastContinuousCheckWaitMs = 0;
+        public double PaimonEndCheckDelay = 0.075;
     }
 
     public AutoFightParam(string path, AutoFightConfig autoFightConfig) : base(null, null)
@@ -232,10 +228,6 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
         FinishDetectConfig.BlockCheckBeforeBattleSeconds = autoFightConfig.FinishDetectConfig.BlockCheckBeforeBattleSeconds;
         FinishDetectConfig.PaimonEndCheckEnabled = autoFightConfig.FinishDetectConfig.PaimonEndCheckEnabled;
         FinishDetectConfig.PaimonEndCheckDelay = autoFightConfig.FinishDetectConfig.PaimonEndCheckDelay;
-        FinishDetectConfig.PaimonDoubleCheckEnabled = autoFightConfig.FinishDetectConfig.PaimonDoubleCheckEnabled;
-        FinishDetectConfig.PaimonDoubleCheckDelayMs = autoFightConfig.FinishDetectConfig.PaimonDoubleCheckDelayMs;
-        FinishDetectConfig.FastContinuousCheckEnabled = autoFightConfig.FinishDetectConfig.FastContinuousCheckEnabled;
-        FinishDetectConfig.FastContinuousCheckWaitMs = autoFightConfig.FinishDetectConfig.FastContinuousCheckWaitMs;
 
         KazuhaPartyName = autoFightConfig.KazuhaPartyName;
         OnlyPickEliteDropsMode = autoFightConfig.OnlyPickEliteDropsMode;
