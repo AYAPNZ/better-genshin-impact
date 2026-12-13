@@ -661,7 +661,10 @@ public static class AvatarRecognition
                             Logger.LogInformation("持续索敌：连续{Seconds}秒未检测到敌人血条或伤害数字，主动结束战斗",
                                 endFightWhenNoTargetSeconds);
                         }
-                        AutoFightTask.NoTargetEndRequested = true;
+                        if (FightExecutionContext.Current.Value is { UseAsyncFinishDetect: true } fight)
+                            fight.TryRequestEnd(FightEndReason.NoTarget);
+                        else
+                            AutoFightTask.NoTargetEndRequested = true;
                         break;
                     }
 
@@ -676,46 +679,26 @@ public static class AvatarRecognition
         catch (OperationCanceledException) { }
         finally
         {
-            // 退出时释放所有按键、点按中键回正视角、清除叠加层
-            // 注意：清理阶段使用 CancellationToken.None，因为 ct 可能在到此之前已被取消，
-            // 若使用已取消的 token 会导致 Task.Delay 抛出异常，跳过中键复位和叠加层清理。
-            InputHub.ReleaseAll();
-            await Task.Delay(50, CancellationToken.None);
-            InputHub.Foreground.Mouse.MiddleButtonClick();
-            drawingBoard.Clear("ContinuousTargeting");
+            try
+            {
+                // 单场策略的按键归输入作用域管理，避免释放宿主按键。
+                if (FightExecutionContext.Current.Value == null) InputHub.ReleaseAll();
+                await Task.Delay(50, CancellationToken.None);
+                if (FightExecutionContext.Current.Value?.ExternalToken.IsCancellationRequested != true)
+                    InputHub.Foreground.Mouse.MiddleButtonClick();
+            }
+            finally
+            {
+                drawingBoard.Clear("ContinuousTargeting");
+            }
         }
     }
 
     // ============================================================
-    // 红箭头索敌识别（FindRedArrowAngles 系列），本块为独立追加的自足代码。
-    //
-    // 合并冲突处理说明：
-    // 本块由分支 feat-red-arrow-enemy-locating 追加到文件末尾（类结束 `}` 之前）。
-    // 分支 feat-chasca-and-arlecchino-specialization 也在同一位置追加了相同的识别块
-    // （272 行逐字节一致），因此把该分支合并进来时，Git 会在本位置报一个“空 vs 空”
-    // 的插入位置冲突（并非逻辑冲突）。解决方式：
-    //   1. 出现 `<<<<<<< HEAD` / `=======` / `>>>>>>>` 标记时，删除这三行冲突标记；
-    //   2. 保留其中一份识别块（两边内容相同），删除另一半重复内容，避免重复定义的编译错误；
-    //   3. 本块末尾的 `AngleDiff` 结束 `}` 与类结束 `}` 之间不要遗漏内容。
-    // 若对方分支后续在文件中间新增了恰斯卡参数(excludeRects/Chasca*/Arlecchino*)，
-    // 那部分与识别块无关，按常规冲突逐个解决即可。
-    // ============================================================
     /// <summary>
-    /// 识别屏幕中所有红色箭头，返回每个箭头到屏幕中心连线的角度（度）。
-    /// 识别到几个箭头返回几个角度，未识别到返回空列表。
-    /// 角度约定：右方为 0°，逆时针为正，范围 (-180, 180]。
-    /// 算法流水线（1080p 基准，自动按截图宽高缩放）：
-    ///   1. 颜色分类：血条 (255,90,90)±5 显式排除；箭头色带 r>240、G∈[40,115]、B∈[70,138]、B-G≥-15、r-g/r-b≥110
-    ///      （半透明混合后随背景色变化，G 上限 115/B 上限 138 覆盖暗背景与偏蓝背景）
-    ///   2. 环带过滤：像素距环心距离与傅里叶4阶拟合环 r(φ)（42 个确认箭头，avg 残差 0.6px）之差 ≤50px
-    ///   3. 3×3 闭运算合并箭头的两部分（内尖菱形 + 外包箭头）
-    ///   4. 连通域（面积 ≥10）
-    ///   5. 内尖/外尖判定：MinD∈[Ring-18,Ring-4] / MaxD∈[Ring+6,Ring+20] 且腰宽 MaxW≥18（排除固定方块/横条等非箭头）
-    ///   6. 箭头组合：内尖外尖同域（both）、角度差≤6° 的 innerOnly+outerOnly 配对、
-    ///      血条遮挡分支（对应环带内血条像素 ≥5 时仅一侧尖也可判为箭头）
+    /// 返回相对屏幕中心的箭头角度（右为 0°，图像 Y 轴向下，范围 (-180, 180]）。
+    /// 可选的外接矩形按相同顺序追加，使用源图坐标。
     /// </summary>
-    /// <param name="existingCapture">已有截图（避免二次截图）</param>
-    /// <param name="arrowRects">可选：非 null 时填充每个箭头的外接矩形（供绘制）</param>
     public static List<double> FindRedArrowAngles(ImageRegion? existingCapture = null, List<Rect>? arrowRects = null)
     {
         var selfCapture = existingCapture == null ? CaptureToRectArea() : null;
@@ -726,250 +709,496 @@ public static class AvatarRecognition
         }
     }
 
-    /// <summary>
-    /// 红色箭头连通域（识别中间结构）
-    /// </summary>
-    private sealed class RedArrowComp
+    private const double BaseWidth = 1920.0;
+    private const double BaseHeight = 1080.0;
+    private const double EllipseCx = 959.95;
+    private const double EllipseCy = 515.57;
+    private const double EllipseA = 508.23;
+    private const double EllipseB = 423.47;
+    private const double BandInnerOffset = -18.0;
+    private const double BandOuterOffset = 22.0;
+
+    // ==================== 形态判定阈值（1080p 逻辑坐标系，来源：ring_fit.json） ====================
+    private const int MinComponentArea = 10;            // 排除孤立噪点（单箭头典型面积 269~397，半截裂开约 58~185）
+    private const double InnerMinOffset = -18.0;        // 内尖最小允许径向偏移
+    private const double InnerMaxOffset = -4.0;         // 内尖最大允许径向偏移
+    private const double OuterMinOffset = 5.5;          // 外尖最小允许径向偏移（兼容正上方 -90° 倒计时轻压暗）
+    private const double OuterMaxOffset = 20.5;         // 外尖最大允许径向偏移
+    private const double MinWaistWidth = 18.0;          // 切向最小腰宽（单箭头实测 23.3~32.6px）
+    private const int HpBarMaxHeight = 12;              // 水平怪物血条高度上限
+    private const int HpBarMinWidth = 38;               // 水平怪物血条宽度下限
+    private const double PairMaxAngleDiffRad = 0.105;   // innerOnly + outerOnly 配对最大角度差（约 6°）
+    private const double HpBandAngleWindowRad = 0.07;   // 血条遮挡判定角度窗（约 4°）
+    private const int HpBandMinPixels = 5;              // 血条遮挡判定最小血条像素数
+
+    private static readonly Dictionary<(int Width, int Height), RingScanPlan> ScanPlanCache = new();
+    private static readonly Lazy<(RowSpan[] BaseSpans, BandPixelGeo[] GeoLut)> Base1080pGeometry =
+        new(BuildBase1080pGeometry);
+
+    private readonly record struct RowSpan(int LogicalY, int SrcY, int LogicalXStart, int LogicalXEnd, int LutBaseOffset);
+    private readonly record struct BandPixelGeo(float RadialOffset, float EllipseDist, float EllipsePhi);
+    private sealed record RingScanPlan(double ScaleX, double ScaleY, RowSpan[] Spans, int[] LogicalToSrcX);
+
+    // 只记录真实命中的 LUT 下标。同一游程内下标差即横坐标差，无需另租 X/Y 数组。
+    private struct PixelRun
     {
-        public List<int> Pix = new();
-        public double MinD = double.MaxValue, MaxD = 0;
-        public double Phi, Ring;
-        public double MaxW;
-        public bool HasInner, HasOuter;
-        public int MinX = int.MaxValue, MaxX = -1, MinY = int.MaxValue, MaxY = -1;
+        public int Y, X0, X1, HitStart, HitCount;
     }
 
-    /// <summary>
-    /// 红色箭头核心识别算法（见 <see cref="FindRedArrowAngles"/> 说明）。
-    /// </summary>
-    private static List<double> AnalyzeRedArrows(Mat src, List<Rect>? arrowRects)
+    private struct ArrowCompStat
     {
-        int w = src.Width, h = src.Height;
-        double scale = w / 1920.0; // 1080p 基准，自动适配非 1080p 截图
-        double cx = w * 0.5, cy = h * 0.5;
+        public double PhiScreen, PhiEllipse;
+        public int MinX, MaxX, MinY, MaxY;
+        public bool HasInner, HasOuter;
+    }
 
-        // 傅里叶4阶环拟合系数（1080p 基准，环心相对屏幕中心 (960,540) 偏移约 26px）
-        // r(φ) = a0 + Σ(a_k·cos(kφ) + b_k·sin(kφ))
-        static double RingR(double phi, double sc)
-        {
-            double v = 462.60;
-            v += -0.72 * Math.Cos(phi) + -26.55 * Math.Sin(phi);
-            v += 41.49 * Math.Cos(2 * phi) + 0.10 * Math.Sin(2 * phi);
-            v += 0.17 * Math.Cos(3 * phi) + -2.63 * Math.Sin(3 * phi);
-            v += 4.09 * Math.Cos(4 * phi) + -0.27 * Math.Sin(4 * phi);
-            return v * sc;
-        }
+    internal static unsafe List<double> AnalyzeRedArrows(Mat src, List<Rect>? arrowRects = null)
+    {
+        if (src == null || src.Empty() || src.Data == IntPtr.Zero || src.Depth() != MatType.CV_8U || src.Channels() < 3)
+            return new List<double>();
 
-        // 1. 颜色分类 + 环带过滤
-        var bytes = new byte[src.Total() * src.ElemSize()];
-        Marshal.Copy(src.Data, bytes, 0, bytes.Length);
-        int step = (int)src.Step();
-        var cls = new byte[w * h]; // 0=无, 1=箭头候选, 2=血条
-        var hpPts = new List<int>();
-        for (int y = 0; y < h; y++)
+        int channels = src.Channels();
+        var plan = GetOrCreateScanPlan(src.Width, src.Height);
+        var xMap = plan.LogicalToSrcX;
+        var hits = System.Buffers.ArrayPool<int>.Shared.Rent(4096);
+        var hp = System.Buffers.ArrayPool<int>.Shared.Rent(2048);
+        var runs = System.Buffers.ArrayPool<PixelRun>.Shared.Rent(1024);
+        int hitCount = 0, hpCount = 0, runCount = 0;
+        try
         {
-            int row = y * step;
-            for (int x = 0; x < w; x++)
+            byte* data = (byte*)src.Data;
+            long step = src.Step();
+            foreach (ref readonly var span in plan.Spans.AsSpan())
             {
-                int i = row + x * 3;
-                byte b = bytes[i], g = bytes[i + 1], r = bytes[i + 2];
-                if (Math.Abs(r - 255) <= 5 && Math.Abs(g - 90) <= 5 && Math.Abs(b - 90) <= 5)
+                byte* row = data + span.SrcY * step;
+                int start = hitCount, first = 0, last = -1;
+                for (int x = span.LogicalXStart; x <= span.LogicalXEnd; x++)
                 {
-                    cls[y * w + x] = 2;
-                    hpPts.Add(y * w + x);
-                }
-                else if (r > 240 && g >= 40 && g <= 115 && b >= 70 && b <= 138
-                    && (b - g) >= -15 && (r - g) >= 110 && (r - b) >= 110)
-                {
-                    double dx = x - cx, dy = y - cy;
-                    double d = Math.Sqrt(dx * dx + dy * dy);
-                    double phi = Math.Atan2(dy, dx);
-                    if (Math.Abs(d - RingR(phi, scale)) <= 50 * scale) cls[y * w + x] = 1;
-                }
-            }
-        }
-
-        // 2. 3×3 闭运算：合并箭头两部分（内尖菱形 + 外包箭头）为一个连通域
-        using (var maskMat = new Mat(h, w, MatType.CV_8UC1))
-        using (var closed = new Mat())
-        {
-            Marshal.Copy(cls, 0, maskMat.Data, cls.Length);
-            Cv2.MorphologyEx(maskMat, closed, MorphTypes.Close,
-                Cv2.GetStructuringElement(MorphShapes.Rect, new Size(3, 3)));
-            var closedBytes = new byte[w * h];
-            Marshal.Copy(closed.Data, closedBytes, 0, w * h);
-            cls = closedBytes;
-        }
-
-        // 3. 连通域（8 邻域，面积 ≥10）
-        var visited = new bool[w * h];
-        var stack = new Stack<int>();
-        var comps = new List<RedArrowComp>();
-        for (int idx = 0; idx < w * h; idx++)
-        {
-            if (cls[idx] != 1 || visited[idx]) continue;
-            var c = new RedArrowComp();
-            stack.Push(idx);
-            while (stack.Count > 0)
-            {
-                int p = stack.Pop();
-                if (visited[p] || cls[p] != 1) continue;
-                visited[p] = true;
-                c.Pix.Add(p);
-                int px = p % w, py = p / w;
-                for (int dy = -1; dy <= 1; dy++)
-                    for (int dx = -1; dx <= 1; dx++)
+                    byte* p = row + (long)xMap[x] * channels;
+                    byte b = p[0], g = p[1], r = p[2];
+                    // 血条色域与箭头重叠，必须优先分流。
+                    if (IsHpBarPixel(b, g, r))
                     {
-                        int nx = px + dx, ny = py + dy;
-                        if (nx >= 0 && nx < w && ny >= 0 && ny < h && !visited[ny * w + nx])
-                            stack.Push(ny * w + nx);
+                        if (hpCount == hp.Length) GrowIntArray(ref hp, hpCount);
+                        hp[hpCount++] = span.LutBaseOffset + x - span.LogicalXStart;
                     }
-            }
-            if (c.Pix.Count >= 10) comps.Add(c);
-        }
-
-        // 4. 每域统计：内外端点、质心角、腰宽
-        foreach (var c in comps)
-        {
-            double sx = 0, sy = 0;
-            var ds = new List<double>(c.Pix.Count);
-            var phis = new List<double>(c.Pix.Count);
-            foreach (var p in c.Pix)
-            {
-                int px = p % w, py = p / w;
-                double dx = px - cx, dy = py - cy;
-                double d = Math.Sqrt(dx * dx + dy * dy);
-                ds.Add(d);
-                phis.Add(Math.Atan2(dy, dx));
-                if (d < c.MinD) c.MinD = d;
-                if (d > c.MaxD) c.MaxD = d;
-                sx += px;
-                sy += py;
-                if (px < c.MinX) c.MinX = px;
-                if (px > c.MaxX) c.MaxX = px;
-                if (py < c.MinY) c.MinY = py;
-                if (py > c.MaxY) c.MaxY = py;
-            }
-            c.Phi = Math.Atan2(sy / c.Pix.Count - cy, sx / c.Pix.Count - cx);
-            c.Ring = RingR(c.Phi, scale);
-
-            // 腰宽 MaxW：按径向距离 2px 分箱，箱内角度跨度 × 该箱半径 的最大值
-            var bMin = new Dictionary<int, double>();
-            var bMax = new Dictionary<int, double>();
-            var bCent = new Dictionary<int, double>();
-            for (int i = 0; i < ds.Count; i++)
-            {
-                double dphi = phis[i] - c.Phi;
-                while (dphi > Math.PI) dphi -= 2 * Math.PI;
-                while (dphi < -Math.PI) dphi += 2 * Math.PI;
-                int bin = (int)(ds[i] / 2);
-                if (!bMin.TryGetValue(bin, out _))
-                {
-                    bMin[bin] = dphi;
-                    bMax[bin] = dphi;
-                    bCent[bin] = ds[i];
+                    else if (IsRedArrowPixel(b, g, r))
+                    {
+                        if (last >= 0 && x - last > 2)
+                        {
+                            AppendRun(ref runs, ref runCount, span.LogicalY, first, last, start, hitCount - start);
+                            start = hitCount;
+                        }
+                        if (start == hitCount) first = x;
+                        last = x;
+                        EnsureHitCapacity(ref hits, hitCount);
+                        hits[hitCount++] = span.LutBaseOffset + x - span.LogicalXStart;
+                    }
                 }
+                if (start < hitCount)
+                    AppendRun(ref runs, ref runCount, span.LogicalY, first, last, start, hitCount - start);
+            }
+
+            return runCount == 0 ? new List<double>() :
+                GroupArrows(plan, runs, runCount, hits, hp, hpCount, arrowRects);
+        }
+        finally
+        {
+            GC.KeepAlive(src);
+            System.Buffers.ArrayPool<int>.Shared.Return(hits);
+            System.Buffers.ArrayPool<int>.Shared.Return(hp);
+            System.Buffers.ArrayPool<PixelRun>.Shared.Return(runs);
+        }
+    }
+
+    private static List<double> GroupArrows(RingScanPlan plan, PixelRun[] runs, int runCount,
+        int[] hits, int[] hp, int hpCount, List<Rect>? arrowRects)
+    {
+        var geoLut = Base1080pGeometry.Value.GeoLut;
+        var parent = System.Buffers.ArrayPool<int>.Shared.Rent(runCount);
+        var head = System.Buffers.ArrayPool<int>.Shared.Rent(runCount);
+        var next = System.Buffers.ArrayPool<int>.Shared.Rent(runCount);
+        var halves = System.Buffers.ArrayPool<ArrowCompStat>.Shared.Rent(runCount);
+        try
+        {
+            // 扫描线仅连接前两行内水平距离不超过 2 的游程。
+            for (int i = 0; i < runCount; i++) parent[i] = i;
+
+            int winStart = 0;
+            for (int i = 0; i < runCount; i++)
+            {
+                int yi = runs[i].Y;
+                int x0i = runs[i].X0;
+                int x1i = runs[i].X1;
+
+                while (winStart < i && runs[winStart].Y < yi - 2)
+                {
+                    winStart++;
+                }
+
+                for (int j = winStart; j < i; j++)
+                {
+                    if (x0i <= runs[j].X1 + 2 && runs[j].X0 <= x1i + 2)
+                    {
+                        int ri = FindRoot(parent, i);
+                        int rj = FindRoot(parent, j);
+                        if (ri != rj)
+                        {
+                            parent[ri] = rj;
+                        }
+                    }
+                }
+            }
+
+            Array.Fill(head, -1, 0, runCount);
+            for (int i = runCount - 1; i >= 0; i--)
+            {
+                int root = FindRoot(parent, i);
+                next[i] = head[root];
+                head[root] = i;
+            }
+
+            var result = new List<double>();
+            int count = 0;
+            for (int i = 0; i < runCount; i++)
+            {
+                if (head[i] < 0 || !TryMeasureArrow(head[i], next, runs, hits, geoLut, out var stat)) continue;
+                if (stat.HasInner && stat.HasOuter)
+                    EmitArrow(stat, stat, plan, result, arrowRects);
                 else
-                {
-                    if (dphi < bMin[bin]) bMin[bin] = dphi;
-                    if (dphi > bMax[bin]) bMax[bin] = dphi;
-                }
-            }
-            foreach (var kv in bMin)
-            {
-                double bw = (bMax[kv.Key] - bMin[kv.Key]) * bCent[kv.Key];
-                if (bw > c.MaxW) c.MaxW = bw;
+                    halves[count++] = stat;
             }
 
-            c.HasInner = c.MinD >= c.Ring - 18 * scale && c.MinD <= c.Ring - 4 * scale && c.MaxW >= 18 * scale;
-            c.HasOuter = c.MaxD >= c.Ring + 6 * scale && c.MaxD <= c.Ring + 20 * scale && c.MaxW >= 18 * scale;
-        }
-
-        // 5. 箭头组合：both / 配对 / 血条遮挡分支
-        var both = new List<RedArrowComp>();
-        var innerOnly = new List<RedArrowComp>();
-        var outerOnly = new List<RedArrowComp>();
-        foreach (var c in comps)
-        {
-            if (c.HasInner && c.HasOuter) both.Add(c);
-            else if (c.HasInner) innerOnly.Add(c);
-            else if (c.HasOuter) outerOnly.Add(c);
-        }
-
-        var arrows = new List<(RedArrowComp? Inner, RedArrowComp? Outer)>();
-        foreach (var c in both) arrows.Add((c, c));
-
-        var usedI = new bool[innerOnly.Count];
-        var usedO = new bool[outerOnly.Count];
-        for (int i = 0; i < innerOnly.Count; i++)
-        {
-            if (usedI[i]) continue;
-            for (int j = 0; j < outerOnly.Count; j++)
+            // 配对后清除对应标志，避免重复配对或再次触发遮挡兜底。
+            for (int i = 0; i < count; i++)
             {
-                if (usedO[j]) continue;
-                if (Math.Abs(AngleDiff(innerOnly[i].Phi, outerOnly[j].Phi)) <= 0.105)
+                ref var inner = ref halves[i];
+                if (!inner.HasInner) continue;
+                for (int j = 0; j < count; j++)
                 {
-                    arrows.Add((innerOnly[i], outerOnly[j]));
-                    usedI[i] = true;
-                    usedO[j] = true;
+                    ref var outer = ref halves[j];
+                    if (!outer.HasOuter || Math.Abs(AngleDiff(inner.PhiEllipse, outer.PhiEllipse)) > PairMaxAngleDiffRad)
+                        continue;
+                    EmitArrow(inner, outer, plan, result, arrowRects);
+                    inner.HasInner = outer.HasOuter = false;
                     break;
                 }
             }
-        }
-        for (int i = 0; i < innerOnly.Count; i++)
-        {
-            if (usedI[i]) continue;
-            if (HasHpInBand(hpPts, w, cx, cy, innerOnly[i], innerOnly[i].Ring + 2 * scale, innerOnly[i].Ring + 50 * scale))
-                arrows.Add((innerOnly[i], null));
-        }
-        for (int j = 0; j < outerOnly.Count; j++)
-        {
-            if (usedO[j]) continue;
-            if (HasHpInBand(hpPts, w, cx, cy, outerOnly[j], outerOnly[j].Ring - 50 * scale, outerOnly[j].Ring - 2 * scale))
-                arrows.Add((null, outerOnly[j]));
-        }
 
-        // 6. 产出：角度（质心角）+ 可选外接矩形（内外尖部件合并）
-        var result = new List<double>(arrows.Count);
-        foreach (var a in arrows)
-        {
-            var comp = a.Inner ?? a.Outer!;
-            result.Add(comp.Phi * 180.0 / Math.PI);
-            arrowRects?.Add(new Rect(
-                Math.Min(a.Inner?.MinX ?? int.MaxValue, a.Outer?.MinX ?? int.MaxValue),
-                Math.Min(a.Inner?.MinY ?? int.MaxValue, a.Outer?.MinY ?? int.MaxValue),
-                Math.Max(a.Inner?.MaxX ?? int.MinValue, a.Outer?.MaxX ?? int.MinValue) - Math.Min(a.Inner?.MinX ?? int.MaxValue, a.Outer?.MinX ?? int.MaxValue) + 1,
-                Math.Max(a.Inner?.MaxY ?? int.MinValue, a.Outer?.MaxY ?? int.MinValue) - Math.Min(a.Inner?.MinY ?? int.MaxValue, a.Outer?.MinY ?? int.MaxValue) + 1));
+            for (int i = 0; hpCount >= HpBandMinPixels && i < count; i++)
+            {
+                ref var half = ref halves[i];
+                if (!half.HasInner && !half.HasOuter) continue;
+                if (HasHpInBandFast(hp, hpCount, geoLut, half.PhiEllipse,
+                    half.HasInner ? 2 : (float)BandInnerOffset, half.HasInner ? (float)BandOuterOffset : -2))
+                    EmitArrow(half, half, plan, result, arrowRects);
+            }
+            return result;
         }
-        return result;
+        finally
+        {
+            System.Buffers.ArrayPool<int>.Shared.Return(parent);
+            System.Buffers.ArrayPool<int>.Shared.Return(head);
+            System.Buffers.ArrayPool<int>.Shared.Return(next);
+            System.Buffers.ArrayPool<ArrowCompStat>.Shared.Return(halves);
+        }
     }
 
-    /// <summary>
-    /// 判断血条像素是否覆盖指定连通域方向上的 [dMin, dMax] 环带（±0.07 rad 角度窗内血条像素 ≥5）。
-    /// 用于遮挡分支：被血条遮挡一侧尖的箭头，另一侧尖 + 血条覆盖即判为箭头。
-    /// </summary>
-    private static bool HasHpInBand(List<int> hpPts, int w, double cx, double cy, RedArrowComp c, double dMin, double dMax)
+    private static bool TryMeasureArrow(int first, int[] next, PixelRun[] runs, int[] hits,
+        BandPixelGeo[] geoLut, out ArrowCompStat stat)
     {
-        int cnt = 0;
-        foreach (var p in hpPts)
+        stat = default;
+        int area = 0;
+        for (int k = first; k != -1; k = next[k]) area += runs[k].HitCount;
+        if (area < MinComponentArea) return false;
+
+        double sumX = 0, sumY = 0;
+        int minX = int.MaxValue, maxX = -1, minY = int.MaxValue, maxY = -1;
+        float minOff = float.MaxValue, maxOff = float.MinValue;
+
+        for (int k = first; k != -1; k = next[k])
         {
-            int x = p % w, y = p / w;
-            double dx = x - cx, dy = y - cy;
-            double d = Math.Sqrt(dx * dx + dy * dy);
-            if (d < dMin || d > dMax) continue;
-            if (Math.Abs(AngleDiff(Math.Atan2(dy, dx), c.Phi)) <= 0.07) cnt++;
+            PixelRun run = runs[k];
+            int start = run.HitStart;
+            int end = start + run.HitCount;
+            for (int h = start; h < end; h++)
+            {
+                int px = run.X0 + hits[h] - hits[start];
+                int py = run.Y;
+                sumX += px;
+                sumY += py;
+                if (px < minX) minX = px;
+                if (px > maxX) maxX = px;
+                if (py < minY) minY = py;
+                if (py > maxY) maxY = py;
+
+                float off = geoLut[hits[h]].RadialOffset;
+                if (off < minOff) minOff = off;
+                if (off > maxOff) maxOff = off;
+            }
         }
-        return cnt >= 5;
+
+        int bw = maxX - minX + 1;
+        int bh = maxY - minY + 1;
+        // 排除落入环带正中的水平怪物血条（典型尺寸 40~85 × 4~11px）
+        if (bh <= HpBarMaxHeight && bw >= HpBarMinWidth)
+        {
+            return false;
+        }
+
+        double meanX = sumX / area;
+        double meanY = sumY / area;
+        // 外部返回角度仍以屏幕中心 (960, 540) 为参考，100% 兼容原有下游逻辑
+        double phiScreen = Math.Atan2(meanY - BaseHeight * 0.5, meanX - BaseWidth * 0.5);
+        double phiEllipse = Math.Atan2(meanY - EllipseCy, meanX - EllipseCx);
+
+        const int RadialBinCount = 24;
+        Span<double> binMinDphi = stackalloc double[RadialBinCount];
+        Span<double> binMaxDphi = stackalloc double[RadialBinCount];
+        Span<double> binDistSum = stackalloc double[RadialBinCount];
+        Span<int> binPixCnt = stackalloc int[RadialBinCount];
+
+        // 计算 2px 径向分箱最大腰宽 MaxW
+        for (int b = 0; b < RadialBinCount; b++)
+        {
+            binMinDphi[b] = double.MaxValue;
+            binMaxDphi[b] = double.MinValue;
+            binDistSum[b] = 0;
+            binPixCnt[b] = 0;
+        }
+
+        for (int k = first; k != -1; k = next[k])
+        {
+            PixelRun run = runs[k];
+            int start = run.HitStart;
+            int end = start + run.HitCount;
+            for (int h = start; h < end; h++)
+            {
+                BandPixelGeo geo = geoLut[hits[h]];
+                double dphi = AngleDiff(geo.EllipsePhi, phiEllipse);
+                int bin = (int)((geo.RadialOffset + 20.0f) * 0.5f);
+                if ((uint)bin >= RadialBinCount) continue;
+
+                if (dphi < binMinDphi[bin]) binMinDphi[bin] = dphi;
+                if (dphi > binMaxDphi[bin]) binMaxDphi[bin] = dphi;
+                binDistSum[bin] += geo.EllipseDist;
+                binPixCnt[bin]++;
+            }
+        }
+
+        double maxW = 0;
+        for (int b = 0; b < RadialBinCount; b++)
+        {
+            if (binPixCnt[b] >= 2)
+            {
+                double meanD = binDistSum[b] / binPixCnt[b];
+                double wVal = (binMaxDphi[b] - binMinDphi[b]) * meanD;
+                if (wVal > maxW) maxW = wVal;
+            }
+        }
+
+        bool hasInner = minOff >= InnerMinOffset && minOff <= InnerMaxOffset && maxW >= MinWaistWidth;
+        bool hasOuter = maxOff >= OuterMinOffset && maxOff <= OuterMaxOffset && maxW >= MinWaistWidth;
+
+        if (!hasInner && !hasOuter)
+        {
+            return false;
+        }
+
+        stat = new ArrowCompStat
+        {
+            PhiScreen = phiScreen,
+            PhiEllipse = phiEllipse,
+            MinX = minX,
+            MaxX = maxX,
+            MinY = minY,
+            MaxY = maxY,
+            HasInner = hasInner,
+            HasOuter = hasOuter
+        };
+
+        return true;
     }
 
-    /// <summary>
-    /// 角度差归一化到 (-π, π]
-    /// </summary>
+    private static bool IsHpBarPixel(byte b, byte g, byte r) =>
+        Math.Abs(r - 255) <= 5 && Math.Abs(g - 90) <= 5 && Math.Abs(b - 90) <= 5;
+
+    private static bool IsRedArrowPixel(byte b, byte g, byte r) =>
+        r > 240 && g >= 40 && g <= 115 && b >= 70 && b <= 138 &&
+        b - g >= -15 && r - g >= 110 && r - b >= 110;
+
+    private static bool HasHpInBandFast(
+        int[] hpLutIdx, int hpCount, BandPixelGeo[] geoLut,
+        double targetPhiEllipse, float minOff, float maxOff)
+    {
+        int matched = 0;
+        for (int i = 0; i < hpCount; i++)
+        {
+            BandPixelGeo geo = geoLut[hpLutIdx[i]];
+            if (geo.RadialOffset < minOff || geo.RadialOffset > maxOff) continue;
+            if (Math.Abs(AngleDiff(geo.EllipsePhi, targetPhiEllipse)) <= HpBandAngleWindowRad)
+            {
+                if (++matched >= HpBandMinPixels) return true;
+            }
+        }
+        return false;
+    }
+
+    private static void EmitArrow(
+        in ArrowCompStat primary, in ArrowCompStat secondary,
+        RingScanPlan plan, List<double> angles, List<Rect>? arrowRects)
+    {
+        double degrees = primary.PhiScreen * (180.0 / Math.PI);
+        angles.Add(degrees <= -180 ? 180 : degrees);
+        if (arrowRects != null)
+        {
+            int lx0 = Math.Min(primary.MinX, secondary.MinX);
+            int ly0 = Math.Min(primary.MinY, secondary.MinY);
+            int lx1 = Math.Max(primary.MaxX, secondary.MaxX);
+            int ly1 = Math.Max(primary.MaxY, secondary.MaxY);
+
+            int sx0 = (int)Math.Round(lx0 * plan.ScaleX);
+            int sy0 = (int)Math.Round(ly0 * plan.ScaleY);
+            int sw = Math.Max(1, (int)Math.Round((lx1 - lx0 + 1) * plan.ScaleX));
+            int sh = Math.Max(1, (int)Math.Round((ly1 - ly0 + 1) * plan.ScaleY));
+            arrowRects.Add(new Rect(sx0, sy0, sw, sh));
+        }
+    }
+
+    private static int FindRoot(int[] parent, int x)
+    {
+        while (parent[x] != x)
+        {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    }
+
     private static double AngleDiff(double a, double b)
     {
         double d = a - b;
-        while (d > Math.PI) d -= 2 * Math.PI;
-        while (d < -Math.PI) d += 2 * Math.PI;
+        if (d > Math.PI) d -= 2.0 * Math.PI;
+        else if (d < -Math.PI) d += 2.0 * Math.PI;
         return d;
+    }
+
+    private static RingScanPlan GetOrCreateScanPlan(int w, int h)
+    {
+        lock (ScanPlanCache)
+        {
+            if (ScanPlanCache.TryGetValue((w, h), out var cached)) return cached;
+            var baseSpans = Base1080pGeometry.Value.BaseSpans;
+            double scaleX = w / BaseWidth;
+            double scaleY = h / BaseHeight;
+
+            var xMap = new int[(int)BaseWidth];
+            for (int lx = 0; lx < xMap.Length; lx++)
+            {
+                int sx = (int)Math.Round(lx * scaleX);
+                if (sx >= w) sx = w - 1;
+                xMap[lx] = sx;
+            }
+
+            var spans = new RowSpan[baseSpans.Length];
+            for (int i = 0; i < baseSpans.Length; i++)
+            {
+                RowSpan bs = baseSpans[i];
+                int sy = (int)Math.Round(bs.LogicalY * scaleY);
+                if (sy >= h) sy = h - 1;
+                spans[i] = new RowSpan(bs.LogicalY, sy, bs.LogicalXStart, bs.LogicalXEnd, bs.LutBaseOffset);
+            }
+
+            var plan = new RingScanPlan(scaleX, scaleY, spans, xMap);
+            if (ScanPlanCache.Count >= 16) ScanPlanCache.Clear();
+            ScanPlanCache.Add((w, h), plan);
+            return plan;
+        }
+    }
+
+    private static (RowSpan[] BaseSpans, BandPixelGeo[] GeoLut) BuildBase1080pGeometry()
+    {
+        const int w = 1920;
+        const int h = 1080;
+        var spanList = new List<RowSpan>(1800);
+        var geoList = new List<BandPixelGeo>(120000);
+
+        int yMin = Math.Max(0, (int)Math.Floor(EllipseCy - EllipseB - BandOuterOffset - 2));
+        int yMax = Math.Min(h - 1, (int)Math.Ceiling(EllipseCy + EllipseB + BandOuterOffset + 2));
+
+        for (int y = yMin; y <= yMax; y++)
+        {
+            double dy = y - EllipseCy;
+            bool inSeg = false;
+            int segStart = 0;
+            int lutStart = 0;
+
+            for (int x = 0; x < w; x++)
+            {
+                double dx = x - EllipseCx;
+                double d = Math.Sqrt(dx * dx + dy * dy);
+                // 同一射线上，椭圆交点距离为 d / sqrt((dx/a)^2 + (dy/b)^2)。
+                double norm = Math.Sqrt(dx * dx / (EllipseA * EllipseA) + dy * dy / (EllipseB * EllipseB));
+                double off = d - d / norm;
+
+                bool inside = off >= BandInnerOffset && off <= BandOuterOffset;
+                if (inside)
+                {
+                    if (!inSeg)
+                    {
+                        inSeg = true;
+                        segStart = x;
+                        lutStart = geoList.Count;
+                    }
+                    geoList.Add(new BandPixelGeo((float)off, (float)d, (float)Math.Atan2(dy, dx)));
+                }
+                else if (inSeg)
+                {
+                    spanList.Add(new RowSpan(y, y, segStart, x - 1, lutStart));
+                    inSeg = false;
+                }
+            }
+
+            if (inSeg)
+            {
+                spanList.Add(new RowSpan(y, y, segStart, w - 1, lutStart));
+            }
+        }
+
+        return (spanList.ToArray(), geoList.ToArray());
+    }
+
+    private static void AppendRun(
+        ref PixelRun[] runs, ref int runCount,
+        int y, int x0, int x1, int hitStart, int hitCount)
+    {
+        if (runCount >= runs.Length)
+        {
+            var next = System.Buffers.ArrayPool<PixelRun>.Shared.Rent(runs.Length * 2);
+            Array.Copy(runs, next, runCount);
+            System.Buffers.ArrayPool<PixelRun>.Shared.Return(runs);
+            runs = next;
+        }
+        runs[runCount++] = new PixelRun
+        {
+            Y = y,
+            X0 = x0,
+            X1 = x1,
+            HitStart = hitStart,
+            HitCount = hitCount
+        };
+    }
+
+    private static void EnsureHitCapacity(ref int[] hits, int hitCount)
+    {
+        if (hitCount == hits.Length) GrowIntArray(ref hits, hitCount);
+    }
+
+    private static void GrowIntArray(ref int[] buffer, int count)
+    {
+        var larger = System.Buffers.ArrayPool<int>.Shared.Rent(buffer.Length * 2);
+        Array.Copy(buffer, larger, count);
+        System.Buffers.ArrayPool<int>.Shared.Return(buffer);
+        buffer = larger;
     }
 }

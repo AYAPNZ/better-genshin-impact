@@ -208,7 +208,14 @@ public static class AvatarSpecialAction
                 return ExecuteChargeSpecialized(avatar, character, ((ActionArgs)args).Ms);
             case "A":
                 // 阿蕾奇诺普攻特化触发器：a(时间) 复用普攻特化状态机
-                return ExecuteAttackSpecialized(avatar, character, ((ActionArgs)args).Ms);
+                try
+                {
+                    return ExecuteAttackSpecialized(avatar, character, ((ActionArgs)args).Ms);
+                }
+                finally
+                {
+                    TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.Clear("ArlecchinoDebug");
+                }
             default:
                 return false;
         }
@@ -227,24 +234,27 @@ public static class AvatarSpecialAction
                 using (AvatarRecognition.BeginExclusiveOperation())
                 {
                     InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
-                    Sleep(300, avatar.Ct);
-                    for (int j = 0; j < 10; j++)
+                    try
                     {
-                        InputHub.Foreground.Mouse.MoveMouseBy(1000, 0);
-                        Sleep(50);
+                        avatar.FightSleep(300);
+                        for (int j = 0; j < 10; j++)
+                        {
+                            InputHub.Foreground.Mouse.MoveMouseBy(1000, 0);
+                            avatar.FightSleep(50);
+                        }
+                        avatar.FightSleep(300);
                     }
-
-                    Sleep(300);
-                    InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
+                    finally
+                    {
+                        InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
+                    }
                     return true;
                 }
             }
             // 坎蒂丝长按 E：固定等待 3 秒
             case "坎蒂丝":
             {
-                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
-                Thread.Sleep(3000);
-                InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
+                avatar.HoldAction(GIActions.ElementalSkill, 3000);
                 return true;
             }
             // 恰斯卡长按 E：骑乘蓄力瞄准
@@ -253,8 +263,10 @@ public static class AvatarSpecialAction
                 using (AvatarRecognition.BeginExclusiveOperation())
                 {
                     // 平滑旋转控制（声明于 try 外，保证 finally 中可取消独立异步旋转循环）
-                    var smoothRotateCts = CancellationTokenSource.CreateLinkedTokenSource(avatar.Ct);
-                    Task smoothRotateTask = null!;
+                    using var smoothRotateCts = CancellationTokenSource.CreateLinkedTokenSource(avatar.Ct);
+                    var smoothToken = smoothRotateCts.Token;
+                    Task smoothRotateTask = Task.CompletedTask;
+                    Task rollbackTask = Task.CompletedTask;
                     try
                     {
                     // 第一步：确认恰斯卡状态为飞行
@@ -275,7 +287,7 @@ public static class AvatarSpecialAction
                     {
                         // E 可用：点按 E，等待 400ms，按住左键（骑乘索敌射击）后进入第二步
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                        Sleep(400, avatar.Ct);
+                        avatar.FightSleep(400);
                         InputHub.Foreground.Mouse.LeftButtonDown();
                     }
 
@@ -358,12 +370,12 @@ public static class AvatarSpecialAction
                         int lastConsumedIndex = -1;
                         (float Angle, DateTime Time)? lastConsumedSample = null;
                         double emaSpeed = 0;
-                        while (!smoothRotateCts.Token.IsCancellationRequested)
+                        while (!smoothToken.IsCancellationRequested)
                         {
                             // 不满足旋转条件：等待一个帧间隔后跳过
                             if (!Volatile.Read(ref smoothRotateRequested))
                             {
-                                Sleep(frameIntervalMs, smoothRotateCts.Token);
+                                Avatar.FightSleep(frameIntervalMs, smoothToken);
                                 continue;
                             }
                             // 预期转速（度/秒，可配置）：有目标（传奇血条）与无目标场景统一使用配置值
@@ -419,19 +431,20 @@ public static class AvatarSpecialAction
                             int stepX = Volatile.Read(ref smoothStepX);
                             if (stepX > 0)
                             {
+                                smoothToken.ThrowIfCancellationRequested();
                                 InputHub.Foreground.Mouse.MoveMouseBy(stepX,
                                     (int)(visConfig.ChascaPressStrength * stepX * 0.194));
                             }
                             // 独立于主循环帧的步进间隔（约62步/秒，10°级小步连续旋转）
-                            Sleep(16, smoothRotateCts.Token);
+                            Avatar.FightSleep(16, smoothToken);
                         }
-                    }, avatar.Ct);
+                    }, smoothToken);
 
                     // 局部函数：下车动作（松开左键 → 长按 E 落地 → 检测 E 进入 CD → 松开 E），2 秒超时兜底防止卡死
                     void LandChasca()
                     {
                         InputHub.Foreground.Mouse.LeftButtonUp();
-                        Sleep(500, avatar.Ct);
+                        avatar.FightSleep(500);
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyDown);
                         try
                         {
@@ -442,7 +455,7 @@ public static class AvatarSpecialAction
                                 {
                                     break;
                                 }
-                                Sleep(100, avatar.Ct);
+                                avatar.FightSleep(100);
                             }
                         }
                         finally
@@ -457,7 +470,7 @@ public static class AvatarSpecialAction
                     {
                         double stepX = lastMedianRatio > 0 ? targetDeg / lastMedianRatio : rotateX;
                         InputHub.Foreground.Mouse.MoveMouseBy((int)stepX, (int)(visConfig.ChascaPressStrength * stepX * 0.194));
-                        Sleep(frameIntervalMs * 2, avatar.Ct);
+                        avatar.FightSleep(frameIntervalMs * 2);
                     }
 
                     // 局部函数：停止平滑旋转，并对子弹识别延迟导致的过冲做往回转补偿。
@@ -473,7 +486,7 @@ public static class AvatarSpecialAction
                         }
                         Volatile.Write(ref smoothRotateRequested, false);
                         Volatile.Write(ref rollbackActive, true);
-                        Task.Run(() =>
+                        rollbackTask = Task.Run(() =>
                         {
                             try
                             {
@@ -483,7 +496,7 @@ public static class AvatarSpecialAction
                                     double targetAngle = stopAngle - visConfig.ChascaRollbackAngle;
                                     int stepX = Volatile.Read(ref smoothStepX);
                                     var rollbackStart = DateTime.UtcNow;
-                                    while (!avatar.Ct.IsCancellationRequested && (DateTime.UtcNow - rollbackStart).TotalSeconds < 3)
+                                    while (!smoothToken.IsCancellationRequested && (DateTime.UtcNow - rollbackStart).TotalSeconds < 3)
                                     {
                                         using (var curCap = CaptureToRectArea())
                                         {
@@ -497,12 +510,18 @@ public static class AvatarSpecialAction
                                             }
                                             // diff>0 需要左转（负力度），diff<0 过头需右转（正力度）
                                             int dir = diff > 0 ? -1 : 1;
+                                            smoothToken.ThrowIfCancellationRequested();
                                             InputHub.Foreground.Mouse.MoveMouseBy(dir * stepX, (int)(visConfig.ChascaPressStrength * dir * stepX * 0.194));
                                         }
-                                        Sleep(16, avatar.Ct);
+                                        Avatar.FightSleep(16, smoothToken);
                                     }
                                     Logger.LogInformation("恰斯卡特化：平滑转动停止，往回转补偿（目标 {Target:F0}°±5°）", targetAngle);
                                 }
+                            }
+                            catch (Exception e) when (smoothToken.IsCancellationRequested && e is OperationCanceledException or AutoGeniusInvokation.Exception.NormalEndException) { }
+                            catch (Exception ex)
+                            {
+                                Logger.LogWarning(ex, "恰斯卡回转补偿失败");
                             }
                             finally
                             {
@@ -548,7 +567,7 @@ public static class AvatarSpecialAction
                                 // 已下车：松开左键并等待 300ms 即可
                                 Logger.LogInformation("恰斯卡特化退出：不处于飞行状态（已下车）");
                                 InputHub.Foreground.Mouse.LeftButtonUp();
-                                Sleep(300, avatar.Ct);
+                                avatar.FightSleep(300);
                                 break;
                             }
 
@@ -569,7 +588,7 @@ public static class AvatarSpecialAction
                             {
                                 // 空转帧无识别结果：提交空列表清空上帧绘制，避免画面移动后框错位
                                 capture.DrawingBoard.Set("ChascaSpecialized", drawList);
-                                Sleep(frameIntervalMs, avatar.Ct);
+                                avatar.FightSleep(frameIntervalMs);
                                 continue;
                             }
                             // 累计旋转（距上次识别到目标后重新计数）：相邻帧角度差归一化到 (-180,180] 后累加
@@ -704,7 +723,7 @@ public static class AvatarSpecialAction
                                         Logger.LogInformation("自适应旋转角：实测{Actual:F2}°偏离预期{Expected:F0}°，补转{Diff:F2}°", actual, expected, diff);
                                         rotatedLastFrame = false; // 补转结果不计入下一次校准
                                         InputHub.Foreground.Mouse.MoveMouseBy((int)compensateX, (int)(visConfig.ChascaPressStrength * compensateX * 0.194));
-                                        Sleep(frameIntervalMs, avatar.Ct); // 补转后额外等待一个帧间隔
+                                        avatar.FightSleep(frameIntervalMs); // 补转后额外等待一个帧间隔
                                         prevAngle = angle; // 补转后更新基准角度，保证下一帧累计旋转正确
                                         capture.DrawingBoard.Set("ChascaSpecialized", drawList);
                                         continue; // 跳过后续步骤（血条/伤害/子弹识别与稳定旋转），重新截图
@@ -893,7 +912,7 @@ public static class AvatarSpecialAction
                                             InputHub.Foreground.Mouse.MoveMouseBy((int)rotateX, (int)(visConfig.ChascaPressStrength * rotateX * 0.194));
                                             lastEventTime = DateTime.UtcNow; // 上一次旋转
                                             stableTimeMultiplier = 1; // 本次翻倍判定已生效，恢复正常阈值
-                                            Sleep(frameIntervalMs * 2, avatar.Ct);
+                                            avatar.FightSleep(frameIntervalMs * 2);
                                         }
                                     }
                                 }
@@ -923,7 +942,7 @@ public static class AvatarSpecialAction
                         }
 
                         // 每帧末尾等待帧间间隔
-                        Sleep(frameIntervalMs);
+                        avatar.FightSleep(frameIntervalMs);
                     }
 
                     return true;
@@ -932,14 +951,21 @@ public static class AvatarSpecialAction
                     {
                         // 取消平滑旋转独立异步循环，避免旋转器在第二步结束后继续旋转/泄漏
                         smoothRotateCts.Cancel();
-                        try { smoothRotateTask.Wait(1000); } catch (Exception) { }
-                        // 清除识别结果叠加层（与桑多涅特化一致，防止退出后残留绘制）
-                        TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.Clear("ChascaSpecialized");
-                        // 保证异常路径下左键与 E 键均释放，避免按键卡住
+                        // 先松键，再等待后台旋转和回转退出。
                         InputHub.Foreground.Mouse.LeftButtonUp();
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.KeyUp);
+                        try
+                        {
+                            Task.WhenAll(smoothRotateTask, rollbackTask).WaitAsync(TimeSpan.FromSeconds(1)).GetAwaiter().GetResult();
+                        }
+                        catch (Exception e) when (smoothToken.IsCancellationRequested && e is OperationCanceledException or AutoGeniusInvokation.Exception.NormalEndException) { }
+                        catch (Exception ex)
+                        {
+                            Logger.LogWarning(ex, "恰斯卡旋转任务收尾异常");
+                        }
+                        TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.Clear("ChascaSpecialized");
                         // 整个恰斯卡特化逻辑结束后，最终点按一次鼠标中键（退出骑乘）
-                        InputHub.Foreground.Mouse.MiddleButtonClick();
+                        if (!avatar.Ct.IsCancellationRequested) InputHub.Foreground.Mouse.MiddleButtonClick();
                     }
                 }
             }
@@ -980,9 +1006,9 @@ public static class AvatarSpecialAction
                 InputHub.Foreground.Mouse.MoveMouseBy(0, (int)(MizukiLookDownPixels * dpi));
                 Logger.LogInformation("梦见月瑞希特化：已发送初始低头输入，幅度 {Pixels}",
                     (int)(MizukiLookDownPixels * dpi));
-                Sleep(50, avatar.Ct);
+                avatar.FightSleep(50);
                 InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                Sleep(50, avatar.Ct);
+                avatar.FightSleep(50);
                 InputHub.Foreground.SimulateAction(GIActions.MoveForward, KeyType.KeyDown);
                 wDown = true;
 
@@ -1114,11 +1140,12 @@ public static class AvatarSpecialAction
                         }
 
                         // 距上次检查超过 1 秒时，执行一次梦见月特化的本地战斗结束检查。
-                        if ((DateTime.UtcNow - lastFightEndCheckTime).TotalSeconds >= 1)
+                        if (FightExecutionContext.Current.Value?.UseAsyncFinishDetect != true &&
+                            (DateTime.UtcNow - lastFightEndCheckTime).TotalSeconds >= 1)
                         {
                             lastFightEndCheckTime = DateTime.UtcNow;
                             var fightParam = AvatarRecognition.CurrentAutoFightParam;
-                            if (fightParam != null)
+                            if (fightParam?.FightFinishDetectEnabled == true)
                             {
                                 // 战斗结束检测必须阻断式执行：先松开 W，避免检测期间角色继续前进；
                                 // 检测确认未结束后再补按 W，继续当前特化动作。
@@ -1145,7 +1172,7 @@ public static class AvatarSpecialAction
                         }
                     }
 
-                    Sleep(MizukiFrameIntervalMs, avatar.Ct);
+                    avatar.FightSleep(MizukiFrameIntervalMs);
 
                     frameStatsTotalMs += (Stopwatch.GetTimestamp() - frameStart) * 1000d / Stopwatch.Frequency;
                     frameStatsCount++;
@@ -1183,7 +1210,7 @@ public static class AvatarSpecialAction
                         }
 
                         InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                        Sleep(MizukiFrameIntervalMs);
+                        avatar.FightSleep(MizukiFrameIntervalMs);
                     }
                 }
                 catch (OperationCanceledException)
@@ -1192,10 +1219,11 @@ public static class AvatarSpecialAction
                 }
 
                 // 点按 E 退出技能后再额外点击一次中键，回正视角。
-                InputHub.Foreground.Mouse.MiddleButtonClick();
-
-                // 点按 E 结束技能后，重新检测一次梦见月瑞希的 E CD。
-                RecordMizukiESkillCd(avatar);
+                if (!avatar.Ct.IsCancellationRequested)
+                {
+                    InputHub.Foreground.Mouse.MiddleButtonClick();
+                    RecordMizukiESkillCd(avatar);
+                }
             }
         }
 
@@ -1346,7 +1374,7 @@ public static class AvatarSpecialAction
 
                 // 不等待按 L 前的前置延时，直接打开编队界面。
                 InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
-                Sleep(config.PaimonEndCheckDelayMs, ct);
+                Avatar.FightSleep(config.PaimonEndCheckDelayMs, ct);
                 using var paimonCapture = CaptureToRectArea();
                 if (AutoFightTask.IsPaimonVisible(paimonCapture.SrcMat))
                 {
@@ -1364,7 +1392,7 @@ public static class AvatarSpecialAction
             // 不等待按 L 前的前置延时，直接打开编队界面。
             InputHub.Foreground.SimulateAction(GIActions.OpenPartySetupScreen);
 
-            Sleep(config.DetectDelayTime, ct);
+            Avatar.FightSleep(config.DetectDelayTime, ct);
 
             using var finishCapture = CaptureToRectArea();
             var progressColor = finishCapture.SrcMat.At<Vec3b>(50, 790);
@@ -1526,7 +1554,7 @@ public static class AvatarSpecialAction
                         confirmBondPercent = condBondPercent; // 触发帧契量作为初始基准
                         for (int i = 0; i < 2; i++) // 额外确认 2 次
                         {
-                            Sleep(50, avatar.Ct); // 等一帧，待契动画/识别稳定
+                            avatar.FightSleep(50); // 等一帧，待契动画/识别稳定
                             using var confirmCapture = CaptureToRectArea(); // using 释放截图
                             var confirmBond = MeasureBondPercent(confirmCapture);
                             confirmBondPercent = confirmBond;
@@ -1550,10 +1578,10 @@ public static class AvatarSpecialAction
                         {
                             if (attempt == 0)
                             {
-                                Sleep(150, avatar.Ct); // 首次重击前额外等待，待契识别/画面稳定
+                                avatar.FightSleep(150); // 首次重击前额外等待，待契识别/画面稳定
                             }
                             avatar.Charge(ChargeMs);
-                            Sleep(150, avatar.Ct); // 等待收契动画/契量刷新
+                            avatar.FightSleep(150); // 等待收契动画/契量刷新
                             using var afterCapture = CaptureToRectArea();
                             var afterBond = MeasureBondPercent(afterCapture);
                             if (afterBond > bondBeforeCharge + 5)
@@ -1562,7 +1590,7 @@ public static class AvatarSpecialAction
                                 return true;
                             }
                             // 未上涨：重试前再等待 150ms 并重新截图识别一次，确认契量确实未收上后再重击
-                            Sleep(150, avatar.Ct);
+                            avatar.FightSleep(150);
                             using var reCapture = CaptureToRectArea();
                             var reBond = MeasureBondPercent(reCapture);
                             if (reBond > bondBeforeCharge + 5)
@@ -1599,20 +1627,19 @@ public static class AvatarSpecialAction
                     {
                         if (avatar.Ct is { IsCancellationRequested: true })
                         {
-                            TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.Clear("ArlecchinoDebug");
                             return true;
                         }
 
                         loopRound++;
 
                         // 战斗结束检查：每 N 轮触发一次（N>0 才检查）
-                        if (fightEndCheckRound > 0 && loopRound % fightEndCheckRound == 0)
+                        if (FightExecutionContext.Current.Value?.UseAsyncFinishDetect != true &&
+                            fightParam?.FightFinishDetectEnabled == true && fightEndCheckRound > 0 && loopRound % fightEndCheckRound == 0)
                         {
                             var finishConfig = new AutoFightTask.TaskFightFinishDetectConfig(fightParam.FinishDetectConfig);
-                            if (AutoFightTask.CheckFightFinish(finishConfig, avatar.Ct).Result)
+                            if (AutoFightTask.CheckFightFinish(finishConfig, avatar.Ct).GetAwaiter().GetResult())
                             {
                                 Logger.LogInformation("阿蕾奇诺普攻特化：检测到战斗结束，提前退出");
-                                TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.Clear("ArlecchinoDebug");
                                 return true;
                             }
                         }
@@ -1703,12 +1730,12 @@ public static class AvatarSpecialAction
                                 for (int tap = 0; tap < 3; tap++)
                                 {
                                     InputHub.Foreground.SimulateAction(GIActions.ElementalSkill);
-                                    Sleep(50, avatar.Ct); // 间隔 50ms 连点
+                                    avatar.FightSleep(50); // 间隔 50ms 连点
                                 }
                                 if (eAttempt == 0)
                                 {
                                     // 第一轮连点后：等待 100ms，截图 OCR 识别 E 冷却确认是否释放成功
-                                    Sleep(100, avatar.Ct);
+                                    avatar.FightSleep(100);
                                     using var eCheckCapture = CaptureToRectArea();
                                     var eCheckCd = ReadArlecchinoEskillCd(eCheckCapture);
                                     if (eCheckCd > 0)
@@ -1726,7 +1753,7 @@ public static class AvatarSpecialAction
                             SetECdRefreshedByQ(false); // E 刚放，重新开始 E 强制冷却
                             SetHasBond(true); // E 挂印记，有印记可收取
                             lastEskillCdCheck = DateTime.MinValue; // 放 E 后进入冷却，下一帧立即重新识别 CD
-                            Sleep(100, avatar.Ct);
+                            avatar.FightSleep(100);
                             continue;
                         }
 
@@ -1743,7 +1770,7 @@ public static class AvatarSpecialAction
                             SetHasBond(false); // Q 消费掉 E 挂的印记
                             SetECdRefreshedByQ(true); // Q 突破 E 强制冷却，E 立即可放
                             lastEskillCdCheck = DateTime.MinValue; // 放 Q 后 E 冷却可能归零，下一帧立即重新识别
-                            Sleep(500, avatar.Ct); // 放 Q 后额外等待 500ms（等 Q 收印记/刷 E 生效）
+                            avatar.FightSleep(500); // 放 Q 后额外等待 500ms（等 Q 收印记/刷 E 生效）
                             continue;
                         }
 
@@ -1766,7 +1793,7 @@ public static class AvatarSpecialAction
                                 }
                                 SetHasBond(false); // 重击消费掉 E 挂的印记
                                 lastEskillCdCheck = DateTime.MinValue; // 重击后契量变化，下一帧重新识别
-                                Sleep(100, avatar.Ct);
+                                avatar.FightSleep(100);
                             }
                             continue;
                         }
@@ -1789,7 +1816,7 @@ public static class AvatarSpecialAction
                                 SetHasBond(false); // Q 消费掉 E 挂的印记
                                 SetECdRefreshedByQ(true); // Q 突破 E 强制冷却，E 立即可放
                                 lastEskillCdCheck = DateTime.MinValue; // 放 Q 后 E 冷却可能归零，下一帧立即重新识别
-                                Sleep(500, avatar.Ct); // 放 Q 后额外等待 500ms（等 Q 收印记/刷 E 生效）
+                                avatar.FightSleep(500); // 放 Q 后额外等待 500ms（等 Q 收印记/刷 E 生效）
                             }
                             continue;
                         }
@@ -1800,18 +1827,17 @@ public static class AvatarSpecialAction
                             var seq = attackLoopSequences[loopRound % attackLoopSequences.Count];
                             foreach (var cmd in seq)
                             {
+                                Avatar.ThrowIfFightCancelled(avatar.Ct);
                                 cmd.Execute(avatar);
                             }
                         }
                         else
                         {
                             InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-                            Sleep(50, avatar.Ct); // 每帧间隔 50ms（识别与普攻节拍）
+                            avatar.FightSleep(50); // 每帧间隔 50ms（识别与普攻节拍）
                         }
                     }
 
-                    // 退出前清理调试叠加层
-                    TaskContext.Instance().Runtime?.MaskWindowDrawingBoard.Clear("ArlecchinoDebug");
                     return true;
                 }
             }
@@ -1990,7 +2016,7 @@ public static class AvatarSpecialAction
 
                             InputHub.Foreground.Mouse.MoveMouseBy((int)(1000 * dpi), 0);
                             ms -= 50;
-                            Sleep(50);
+                            avatar.FightSleep(50);
                         }
                     }
                     finally
@@ -2052,7 +2078,7 @@ public static class AvatarSpecialAction
 
                             InputHub.Foreground.Mouse.MoveMouseBy((int)(rateX * 50 * dpi), (int)(rateY * 50 * dpi));
                             tick = (tick + 1) % 100;
-                            Sleep(25);
+                            avatar.FightSleep(25);
                             ms -= 25;
                         }
 
@@ -2180,7 +2206,7 @@ public static class AvatarSpecialAction
                                 drawingBoard.Set("SandroneBloodBars", drawList);
                             }
 
-                            Sleep(frameIntervalMs);
+                            avatar.FightSleep(frameIntervalMs);
                         }
                     }
                     catch (OperationCanceledException)

@@ -18,6 +18,10 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
 
     public class FightFinishDetectConfig
     {
+        public bool AsyncFightEndDetectEnabled = true;
+        public int AsyncDetectIntervalMs = 60;
+        public int AsyncDetectDelayMs = 40;
+        public int WaveRecheckMs = 500;
         public bool FastCheckEnabled = false;
         public string FastCheckParams = "";
         public bool CheckAfterSwitchAvatar = false;
@@ -26,6 +30,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
         public bool RotateFindEnemyEnabled = false;
         public bool SkipFightEndCheckWhenEnemyVisible = false;
         public double BlockCheckBeforeBattleSeconds = 0;
+        public double AsyncBlockCheckBeforeBattleSeconds = 0;
         public bool PaimonEndCheckEnabled = true;
         public double PaimonEndCheckDelay = 0.075;
     }
@@ -38,9 +43,20 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
 
     public FightFinishDetectConfig FinishDetectConfig { get; set; } = new();
 
-    public string CombatStrategyPath { get; set; }
+    public string CombatStrategyPath { get; set; } = string.Empty;
 
     public bool FightFinishDetectEnabled { get; set; } = false;
+    public bool AutoUnfreezeEnabled { get; set; } = true;
+    public bool UseAsyncFinishDetect => FightFinishDetectEnabled && FinishDetectConfig.AsyncFightEndDetectEnabled;
+    public bool UseLegacyFinishDetect => FightFinishDetectEnabled && !FinishDetectConfig.AsyncFightEndDetectEnabled;
+    internal AutoFightParam ForExternalEndControl()
+    {
+        // JS 调用方可复用参数，外部接管仅对本次调用生效。
+        var copy = (AutoFightParam)MemberwiseClone();
+        copy.FightFinishDetectEnabled = false;
+        return copy;
+    }
+
     public bool PickDropsAfterFightEnabled { get; set; } = false;
     public int PickDropsAfterFightSeconds { get; set; } = 15;
     public int BattleThresholdForLoot { get; set; } = -1;
@@ -48,7 +64,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
 
     public bool KazuhaPickupEnabled = true;
     public string ActionSchedulerByCd = "";
-    public string KazuhaPartyName;
+    public string KazuhaPartyName = string.Empty;
     public string OnlyPickEliteDropsMode = "";
     public string GuardianAvatar { get; set; } = string.Empty;
     public bool GuardianCombatSkip { get; set; } = false;
@@ -212,12 +228,17 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
     private void ApplyConfig(AutoFightConfig autoFightConfig)
     {
         Timeout = autoFightConfig.Timeout;
+        AutoUnfreezeEnabled = autoFightConfig.AutoUnfreezeEnabled;
         FightFinishDetectEnabled = autoFightConfig.FightFinishDetectEnabled;
         PickDropsAfterFightEnabled = autoFightConfig.PickDropsAfterFightEnabled;
         PickDropsAfterFightSeconds = autoFightConfig.PickDropsAfterFightSeconds;
         KazuhaPickupEnabled = autoFightConfig.KazuhaPickupEnabled;
         ActionSchedulerByCd = autoFightConfig.ActionSchedulerByCd;
 
+        FinishDetectConfig.AsyncFightEndDetectEnabled = autoFightConfig.FinishDetectConfig.AsyncFightEndDetectEnabled;
+        FinishDetectConfig.AsyncDetectIntervalMs = autoFightConfig.FinishDetectConfig.AsyncDetectIntervalMs;
+        FinishDetectConfig.AsyncDetectDelayMs = autoFightConfig.FinishDetectConfig.AsyncDetectDelayMs;
+        FinishDetectConfig.WaveRecheckMs = autoFightConfig.FinishDetectConfig.WaveRecheckMs;
         FinishDetectConfig.FastCheckEnabled = autoFightConfig.FinishDetectConfig.FastCheckEnabled;
         FinishDetectConfig.FastCheckParams = autoFightConfig.FinishDetectConfig.FastCheckParams;
         FinishDetectConfig.CheckAfterSwitchAvatar = autoFightConfig.FinishDetectConfig.CheckAfterSwitchAvatar;
@@ -226,6 +247,7 @@ public class AutoFightParam : BaseTaskParam<AutoFightTask>
         FinishDetectConfig.RotateFindEnemyEnabled = autoFightConfig.FinishDetectConfig.RotateFindEnemyEnabled;
         FinishDetectConfig.SkipFightEndCheckWhenEnemyVisible = autoFightConfig.FinishDetectConfig.SkipFightEndCheckWhenEnemyVisible;
         FinishDetectConfig.BlockCheckBeforeBattleSeconds = autoFightConfig.FinishDetectConfig.BlockCheckBeforeBattleSeconds;
+        FinishDetectConfig.AsyncBlockCheckBeforeBattleSeconds = autoFightConfig.FinishDetectConfig.AsyncBlockCheckBeforeBattleSeconds;
         FinishDetectConfig.PaimonEndCheckEnabled = autoFightConfig.FinishDetectConfig.PaimonEndCheckEnabled;
         FinishDetectConfig.PaimonEndCheckDelay = autoFightConfig.FinishDetectConfig.PaimonEndCheckDelay;
 

@@ -1200,6 +1200,7 @@ public class AutoLeyLineOutcropTask : ISoloTask
             var jsonParam = new AutoFightParam
             {
                 CombatStrategyPath = strategyPath,
+                AutoUnfreezeEnabled = autoFightConfig.AutoUnfreezeEnabled,
                 FightFinishDetectEnabled = false,
                 ExpBasedPickupEnabled = false,
                 KazuhaPickupEnabled = false,

@@ -104,7 +104,8 @@ public class Avatar
     /// </summary>
     public CancellationToken Ct
     {
-        get => CombatScenes.PathingToken.Value ?? _ct;
+        get => FightExecutionContext.Current.Value?.FightToken ??
+               (_ct.IsCancellationRequested ? _ct : CombatScenes.PathingToken.Value ?? _ct);
         set => _ct = value;
     }
 
@@ -161,7 +162,7 @@ public class Avatar
             Logger.LogWarning("检测到复苏界面，存在角色被击败，前往七天神像复活");
             // 先打开地图
             InputHub.Foreground.Keyboard.KeyPress(User32.VK.VK_ESCAPE); // NOTE: 此处按下Esc是为了关闭复苏界面，无需改键
-            Sleep(600, ct);
+            FightSleep(600, ct);
             TpForRecover(ct, new RetryException("检测到复苏界面，存在角色被击败，前往七天神像复活"));
         }
         else if (AutoFightParam.SwimmingEnabled && AutoFightTask.FightStatusFlag && SwimmingConfirm(region))
@@ -169,7 +170,7 @@ public class Avatar
             if (AutoFightTask.FightWaypoint is not null)
             {
                 // 二次确认：延迟 800ms 后重新截屏，避免同帧误判
-                Sleep(800, ct);
+                FightSleep(800, ct);
                 using var ra = CaptureToRectArea();
                 if (!SwimmingConfirm(ra))
                 {
@@ -325,6 +326,7 @@ public class Avatar
 
     private void SwitchCore(CancellationToken? pickupStop)
     {
+        ThrowIfFightCancelled(Ct);
         var context = new AvatarActiveCheckContext();
         for (var i = 0; i < 30; i++)
         {
@@ -355,13 +357,13 @@ public class Avatar
             // 第10次重试时，战斗状态下执行脱困动作
             if (i == 10 && AutoFightTask.FightStatusFlag && pickupStop == null)
             {
-                PerformUnstuckAction(Ct);
+                PerformUnstuckAction();
             }
 
             if (pickupStop is { } stop)
                 WaitForPickupCommand(250, stop);
             else
-                Sleep(250, Ct);
+                FightSleep(250);
         }
     }
 
@@ -405,7 +407,7 @@ public class Avatar
                     // 特意需要脱困情形下，会设置重试次数激活脱困检测，第10次重试时(2.5秒切换失败，超过角色的大招动画时间)，如在盾奶位功能中次数会到第十次。
                     if (i == 9 && AutoFightTask.FightStatusFlag)
                     {
-                        PerformUnstuckAction(Ct);
+                        PerformUnstuckAction();
                     }
                 }
             }
@@ -413,7 +415,7 @@ public class Avatar
             SimulateSwitchAction(Index);
             shouldResendSwitchAction = false;
 
-            Sleep(250, Ct);
+            FightSleep(250);
         }
 
         Logger.LogWarning("切换角色失败:{Name}", Name);
@@ -451,18 +453,24 @@ public class Avatar
     /// <summary>
     /// 战斗中切换角色卡住时的脱困动作：跳跃 → 随机方向移动+切换 → 攻击 → 释放按键
     /// </summary>
-    private void PerformUnstuckAction(CancellationToken ct)
+    private void PerformUnstuckAction()
     {
         var direction = UnstuckDirections[UnstuckRandom.Next(4)];
         Logger.LogWarning("切换角色卡住，执行脱困（方向：{Dir}）", direction);
 
         InputHub.Foreground.SimulateAction(GIActions.Jump);
-        Sleep(200, ct);
+        FightSleep(200);
         InputHub.Foreground.SimulateAction(direction, KeyType.KeyDown);
-        SimulateSwitchAction(Index);
-        Sleep(1000, ct);
-        InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
-        InputHub.ReleaseAll();
+        try
+        {
+            SimulateSwitchAction(Index);
+            FightSleep(1000);
+            InputHub.Foreground.SimulateAction(GIActions.NormalAttack);
+        }
+        finally
+        {
+            InputHub.ReleaseAll();
+        }
     }
 
     /// <summary>
@@ -484,7 +492,7 @@ public class Avatar
 
             SimulateSwitchAction(Index);
 
-            Sleep(250);
+            FightSleep(250);
         }
     }
 
@@ -582,6 +590,7 @@ public class Avatar
 
     private void AttackCore(int ms, CancellationToken? pickupStop)
     {
+        ThrowIfFightCancelled(Ct);
         if (pickupStop == null && AvatarSpecialAction.ExecuteSpecializedAction(this, "Attack", Name, new ActionArgs(Ms: ms))) return;
 
         while (ms >= 0)
@@ -597,7 +606,7 @@ public class Avatar
             if (pickupStop is { } stop)
                 WaitForPickupCommand(200, stop);
             else
-                Sleep(200, Ct);
+                FightSleep(200);
         }
     }
 
@@ -612,6 +621,7 @@ public class Avatar
 
     private ESkillCdTracker.Attempt? UseSkillCore(bool hold, CancellationToken? pickupStop)
     {
+        ThrowIfFightCancelled(Ct);
         var startedAt = DateTime.UtcNow;
         if (pickupStop == null && AvatarSpecialAction.ExecuteSpecializedAction(this, "UseSkill", Name, new ActionArgs(Hold: hold)))
         {
@@ -629,7 +639,7 @@ public class Avatar
 
         if (hold)
         {
-            InputHub.Foreground.SimulateAction(GIActions.ElementalSkill, KeyType.Hold);
+            HoldAction(GIActions.ElementalSkill, 1000, pickupStop);
         }
         else
         {
@@ -645,7 +655,7 @@ public class Avatar
             if (pickupStop is { } stop)
                 WaitForPickupCommand(35, stop);
             else
-                Sleep(35, Ct);
+                FightSleep(35);
 
             pickupStop?.ThrowIfCancellationRequested();
             recordedCd = AfterUseSkill(attempt);
@@ -675,22 +685,46 @@ public class Avatar
         return attempt;
     }
 
-    internal static void PreparePickupCommandWait(CancellationToken stop)
+    internal void FightSleep(int millisecondsTimeout) => FightSleep(millisecondsTimeout, Ct);
+
+    internal static void ThrowIfFightCancelled(CancellationToken ct)
     {
-        // 保留普通等待的暂停/窗口检查；此入口只服务显式开启拾取达标的采集点。
+        if (ct.IsCancellationRequested) throw new NormalEndException("取消自动任务");
+    }
+
+    internal static void FightSleep(int millisecondsTimeout, CancellationToken ct)
+    {
+        ThrowIfFightCancelled(ct);
+        if (millisecondsTimeout <= 0) return;
+        try
+        {
+            PrepareWait(ct);
+            InputHub.WaitInOperation(millisecondsTimeout, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw new NormalEndException("取消自动任务");
+        }
+        ThrowIfFightCancelled(ct);
+    }
+
+    internal static void PreparePickupCommandWait(CancellationToken stop) => PrepareWait(stop);
+
+    private static void PrepareWait(CancellationToken stop)
+    {
         for (var attempt = 0; ; attempt++)
         {
             stop.ThrowIfCancellationRequested();
             try
             {
                 TrySuspend(stop);
-                CheckAndActivateGameWindow();
+                CheckAndActivateGameWindow(stop);
                 stop.ThrowIfCancellationRequested();
                 return;
             }
             catch (RetryException) when (attempt < 99)
             {
-                if (stop.WaitHandle.WaitOne(1000)) stop.ThrowIfCancellationRequested();
+                InputHub.WaitInOperation(1000, stop);
             }
         }
     }
@@ -809,6 +843,7 @@ public class Avatar
     /// </summary>
     public void UseBurst()
     {
+        ThrowIfFightCancelled(Ct);
         using (AvatarRecognition.BeginExclusiveOperation())
         {
             // CD 中立即返回，其余场景尝试释放
@@ -827,8 +862,9 @@ public class Avatar
                 }
 
                 // Logger.LogInformation("释放Q");
+                FightExecutionContext.Current.Value?.NotifyBurstSent();
                 InputHub.Foreground.SimulateAction(GIActions.ElementalBurst);
-                Sleep(200, Ct);
+                FightSleep(200);
 
                 using var region = CaptureToRectArea();
                 ThrowWhenDefeated(region, Ct);
@@ -836,7 +872,7 @@ public class Avatar
                 if (!PartyAvatarSideIndexHelper.HasAnyIndexRect(region))
                 {
                     // 找不到角色编号块意味者技能释放成功
-                    Sleep(1500, Ct);
+                    FightSleep(1500);
                     return;
                 }
                 else
@@ -845,7 +881,7 @@ public class Avatar
                     if (IsBurstReadyByClassify(region) != BurstReadyState.Ready)
                     {
                         // Logger.LogInformation("释放Q后检查到CD");
-                        Sleep(1500, Ct);
+                        FightSleep(1500);
                         return;
                     }
                 }
@@ -995,9 +1031,24 @@ public class Avatar
             ms = 200;
         }
 
-        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyDown);
-        Sleep(ms); // 冲刺不能被cts取消
-        InputHub.Foreground.SimulateAction(GIActions.SprintMouse, KeyType.KeyUp);
+        HoldAction(GIActions.SprintMouse, ms);
+    }
+
+    internal void HoldAction(GIActions action, int ms, CancellationToken? pickupStop = null)
+    {
+        ThrowIfFightCancelled(Ct);
+        InputHub.Foreground.SimulateAction(action, KeyType.KeyDown);
+        try
+        {
+            if (pickupStop is { } stop)
+                WaitForPickupCommand(ms, stop);
+            else
+                FightSleep(ms);
+        }
+        finally
+        {
+            InputHub.Foreground.SimulateAction(action, KeyType.KeyUp);
+        }
     }
 
     public void Walk(string key, int ms)
@@ -1031,8 +1082,14 @@ public class Avatar
         }
 
         InputHub.Foreground.Keyboard.KeyDown(vk);
-        Sleep(ms); // 行走不能被cts取消
-        InputHub.Foreground.Keyboard.KeyUp(vk);
+        try
+        {
+            FightSleep(ms);
+        }
+        finally
+        {
+            InputHub.Foreground.Keyboard.KeyUp(vk);
+        }
     }
 
     /// <summary>
@@ -1051,7 +1108,7 @@ public class Avatar
     /// <param name="ms"></param>
     public void Wait(int ms)
     {
-        Sleep(ms); // 由于存在宏操作，等待不应被cts取消
+        FightSleep(ms);
     }
 
     /// <summary>
@@ -1059,7 +1116,7 @@ public class Avatar
     /// </summary>
     public void Ready()
     {
-        Sleep(10, Ct);
+        FightSleep(10);
 
         for (int i = 0; i < 20; i++)
         {
@@ -1076,7 +1133,7 @@ public class Avatar
                 return;
             }
 
-            Sleep(150, Ct);
+            FightSleep(150);
         }
     }
 
@@ -1251,6 +1308,12 @@ public class Avatar
     /// <param name="ct">CancellationToken</param>
     public async Task WaitSkillCd(CancellationToken ct = default)
     {
+        var fightToken = FightExecutionContext.Current.Value?.FightToken ?? default;
+        if (!ct.CanBeCanceled) ct = Ct;
+        using var linked = fightToken.CanBeCanceled && fightToken != ct
+            ? CancellationTokenSource.CreateLinkedTokenSource(ct, fightToken) : null;
+        ct = linked?.Token ?? ct;
+        ThrowIfFightCancelled(ct);
         // 获取CD时间
         if (IsSkillReady())
         {
@@ -1259,7 +1322,15 @@ public class Avatar
 
         var s = GetSkillCdSeconds() + 0.2;
         Logger.LogInformation("{Name}的E技能CD未结束，等待{Seconds}秒", Name, Math.Round(s, 2));
-        await Delay((int)Math.Ceiling(s * 1000), ct);
+        try
+        {
+            PrepareWait(ct);
+            await InputHub.DelayInOperation((int)Math.Ceiling(s * 1000), ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw new NormalEndException("取消自动任务");
+        }
     }
 
     /// <summary>
@@ -1275,6 +1346,7 @@ public class Avatar
     /// </summary>
     public void Charge(int ms = 0)
     {
+        ThrowIfFightCancelled(Ct);
         // 默认重击持续 1 秒；必须在特化分派前归一化，否则特化 handler 收到 ms=0 会异常
         if (ms == 0)
         {
@@ -1283,9 +1355,7 @@ public class Avatar
 
         if (AvatarSpecialAction.ExecuteSpecializedAction(this, "Charge", Name, new ActionArgs(Ms: ms))) return;
 
-        InputHub.Foreground.SimulateAction(GIActions.NormalAttack, KeyType.KeyDown);
-        Sleep(ms);
-        InputHub.Foreground.SimulateAction(GIActions.NormalAttack, KeyType.KeyUp);
+        HoldAction(GIActions.NormalAttack, ms);
     }
 
     public void MouseDown(string key = "left")

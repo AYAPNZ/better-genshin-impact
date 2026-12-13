@@ -25,6 +25,9 @@ public partial class AutoFightConfig : ObservableObject
     /// </summary>
     [ObservableProperty]
     private bool _fightFinishDetectEnabled = true;
+
+    [ObservableProperty] private bool _autoUnfreezeEnabled = true;
+
     /// <summary>
     /// 根据技能CD优化出招人员
     /// 根据填入人或人和cd，来决定当此人元素战技cd未结束时，跳过此人出招，来优化战斗流程，可填入人名或人名数字（用逗号分隔），
@@ -106,6 +109,19 @@ public partial class AutoFightConfig : ObservableObject
         /// </summary>
         [ObservableProperty]
         private double _blockCheckBeforeBattleSeconds = 0;
+        [ObservableProperty] private double _asyncBlockCheckBeforeBattleSeconds = 0;
+
+        [ObservableProperty]
+        private bool _asyncFightEndDetectEnabled = true;
+
+        [ObservableProperty]
+        private int _asyncDetectIntervalMs = 60;
+
+        [ObservableProperty]
+        private int _asyncDetectDelayMs = 40;
+
+        [ObservableProperty]
+        private int _waveRecheckMs = 500;
 
         /// <summary>
         /// 派蒙辅助检测：按L后当派蒙头像可见时提前跳出战斗结束检测
