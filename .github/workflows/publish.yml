@@ -1,4 +1,5 @@
 name: Publish Release
+run-name: 发布 ${{ inputs.version || github.ref_name }}
 
 on:
   push:
@@ -103,9 +104,10 @@ jobs:
       - name: 验证随包资产完整性
         shell: pwsh
         run: |
+          $shimOk = (Test-Path "publish_out\ncnn_shim.dll") -or (Test-Path "publish_out\runtimes\win-x64\native\ncnn_shim.dll")
+          if (-not $shimOk) { throw "缺少 ncnn_shim.dll" }
           $required = @(
             "publish_out\BetterGI.exe",
-            "publish_out\ncnn_shim.dll",
             "publish_out\Assets\Model\PaddleOCR\Ncnn\det_dyn.param",
             "publish_out\Assets\Model\PaddleOCR\Ncnn\rec_dyn.bin",
             "publish_out\Assets\Model\World\Ncnn\bgi_world.bin",

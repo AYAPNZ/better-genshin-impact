@@ -55,6 +55,7 @@
 		<PackageReference Include="BetterGI.VCRuntime" Version="14.44.35208" />
 		<PackageReference Include="BetterGI.Assets.Map" Version="1.0.28" />
         <PackageReference Include="BetterGI.Assets.Model" Version="1.0.41" />
+		<PackageReference Include="Guamian.BetterGI.NcnnShim" Version="0.1.3" />
 		<PackageReference Include="BetterGI.Assets.Other" Version="1.0.33" />
 
 		<PackageReference Include="CommunityToolkit.Mvvm" Version="8.2.2" />
@@ -300,16 +301,6 @@
 			<None Remove="@(None)" Condition="'%(Filename)' == 'Melanchall_DryWetMidi_Native32' Or ('%(Filename)' == 'Melanchall_DryWetMidi_Native64' And '%(Extension)' == '.dylib')" />
 		</ItemGroup>
 	</Target>
-
-	<!-- ncnn Vulkan 推理后端原生库：构建时从 runtimes/win-x64/native 复制到输出根目录，
-	     单文件发布下同样平铺在 exe 旁（NcnnShim.GetLibrary 的首选候选是 BaseDirectory）。 -->
-	<ItemGroup>
-		<None Update="runtimes\win-x64\native\ncnn_shim.dll">
-			<CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-			<CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
-			<Link>ncnn_shim.dll</Link>
-		</None>
-	</ItemGroup>
 
 	<!--
 		ncnn 模型产物（19 个文件）：AGENTS.md 禁止往 BetterGenshinImpact\Assets 新增文件

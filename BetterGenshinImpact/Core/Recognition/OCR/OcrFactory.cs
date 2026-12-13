@@ -113,7 +113,7 @@ public class OcrFactory : IDisposable
         if (ncnnConfig is { UseOcr: true })
         {
             var ncnnSettings = NcnnBackendSettings.FromConfig(ncnnConfig);
-            return new PaddleOcrService(NcnnOcrBackend.Create(_logger, ncnnSettings), _activeModelType);
+            return new PaddleOcrService(NcnnOcrBackend.Create(_logger, _activeModelType, ncnnSettings), _activeModelType);
         }
 
         return new PaddleOcrService(App.ServiceProvider.GetRequiredService<BgiOnnxFactory>(), _activeModelType);

@@ -338,6 +338,42 @@ public sealed class NcnnShim : INcnnShim
         }
     }
 
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate void DestroyGpuInstanceDelegate();
+
+    /// <summary>
+    ///     退出前销毁 ncnn Vulkan 全局实例：shim 侧先关闭懒创建闸门再销毁，使拆卸期
+    ///     atexit 的 destroy_gpu_instance 走 created==0 早退，不再进 Intel ICD（igvk64）
+    ///     的拆卸路径——该路径在 loader lock 下会 fail-fast（WinDbg 实证 0xc0000409/7）。
+    ///     仅当本进程加载过 shim 时执行；导出缺失视为运行库版本错配，记调试日志后跳过。
+    ///     永远不抛异常（退出路径）。
+    /// </summary>
+    public static bool TryDestroyGpuInstance()
+    {
+        try
+        {
+            lock (LibraryLock)
+            {
+                if (Libraries.Count == 0) return false; // 本进程从未用过 ncnn：连库都不加载
+                // 逐个已加载的模块调用：显式路径加载与裸名加载可能同时存在缓存条目，
+                // 只要任一模块带该导出就说明是同一份 ncnn 全局状态（同路径重复 Load 不会产生第二份）。
+                var destroyed = false;
+                foreach (var library in Libraries.Values)
+                {
+                    if (!NativeLibrary.TryGetExport(library, "shim_destroy_gpu_instance", out var address)) continue;
+                    Marshal.GetDelegateForFunctionPointer<DestroyGpuInstanceDelegate>(address)();
+                    destroyed = true;
+                }
+                return destroyed;
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+            return false;
+        }
+    }
+
     private static nint RequireLibrary(string? dllPath)
     {
         // 裸名模式下由 GetLibrary 在找不到时抛 NcnnUnavailableException；显式路径仍保留存在性检查

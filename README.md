@@ -32,14 +32,6 @@
 [English](./Docs/i18n/README.en-US.md) | [中文](./Docs/i18n/README.zh-CN.md) | [繁體中文](./Docs/i18n/README.zh-TW.md) | [日本語](./Docs/i18n/README.ja-JP.md)  
 BetterGI · 更好的原神， 一个基于计算机视觉技术，意图让原神变的更好的项目。
 
-> **BetterGI 91wt 改版（当前版本：`0.68+91wt2.7` / Release Tag：`nb2.7`）**  
-> 基于官方 `0.68` 持续维护（地图等官方资源通过 NuGet 自动集成，无需额外魔改地图），整合以下核心增强：
-> - **基米传送 1.1.2**：内置化传送引擎，独立 `TpTaskGeminiConfig` 与防卡死/红血神像回退保护
-> - **拾够提前结束节点动作**：支持路线中拾取达到目标数量后提前结束当前节点
-> - **新版小地图视角识别与天气定位兜底**：合入白光扇形物理边界视角识别（含三通道下界违背度惩罚）及雪地/沙暴高通结构定位兜底
-> - **JS 脚本自定义 HTML 设置页** 与 **官版 0.68 低侵入修复**（艾梅莉埃 E CD、法器普攻采集、圣遗物分解重试、DirectML 虚拟显卡去重、大地图遮罩跟随与跨屏校正等）
-> - **自动发版（GitHub Actions）**：推送 `nb*` 标签（如 `nb2.7`）或通过「BetterGI 发布工作台」一键推送并触发 `Publish Release` 自动构建发布 Release
-
 ## 功能
 * 实时任务
   * [自动拾取](https://www.bettergi.com/feats/timer/pick.html)：遇到可交互/拾取内容时自动按 <kbd>F</kbd>，支持黑白名单配置
@@ -95,7 +87,7 @@ BetterGI · 更好的原神， 一个基于计算机视觉技术，意图让原�
 
 你的系统需要满足以下条件：
   * Windows 10 或更高版本的64位系统
-  * [.NET 8 运行时](https://dotnet.microsoft.com/zh-cn/download/dotnet/latest/runtime) （没有的话，启动程序，系统会提示下载安装）
+  * 发布包已自带 .NET 10 运行时，无需额外安装
 
 **⚠️注意：**
 1. 窗口大小变化、切换游戏分辨率、切换显示器的时候请重启本软件。
@@ -143,4 +135,4 @@ BetterGI · 更好的原神， 一个基于计算机视觉技术，意图让原�
 
 ## 问题反馈
 
-提 [Issue](https://github.com/babalae/better-genshin-impact/issues) 或 QQ群[761949201](https://qm.qq.com/q/vYdEp5htTi)
+提 [Issue](https://github.com/babalae/better-genshin-impact/issues) 或 QQ群[1130033946](https://qm.qq.com/q/BeAhBCX67e)

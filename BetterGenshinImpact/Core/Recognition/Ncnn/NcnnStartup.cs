@@ -17,7 +17,7 @@ public static class NcnnStartup
     {
         try
         {
-            return BetterGenshinImpact.GameTask.TaskContext.Instance().Config?.HardwareAccelerationConfig?.Ncnn;
+            return Service.ConfigService.Config?.HardwareAccelerationConfig?.Ncnn;
         }
         catch (Exception)
         {
@@ -79,8 +79,8 @@ public static class NcnnStartup
     {
         if (!NcnnShim.IsSupported())
             return NcnnShim.ShimMissingOrOutdatedText + "。\r\n\r\n"
-                   + "运行库（ncnn_shim.dll）随本程序构建部署到发布目录；"
-                   + "请在“硬件加速设置的 ncnn 卡片中”关闭 OCR / YOLO 的 ncnn 开关，或补齐该文件后重试。";
+                   + "运行库由 NuGet 包 BetterGI.NcnnShim 随构建部署；"
+                   + "请在“硬件加速设置的 ncnn 卡片中”关闭 OCR / YOLO 的 ncnn 开关，或更新该包。";
         return "";
     }
 }

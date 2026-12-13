@@ -18,8 +18,23 @@ namespace BetterGenshinImpact.Core.Recognition.Ncnn;
 /// </summary>
 internal static class NcnnYoloBackend
 {
-    /// <summary>ONNX 元数据（类别名、输入尺寸、任务类型）按模型路径缓存：CPU 临时会话读取一次，进程内复用。</summary>
-    private static readonly ConcurrentDictionary<string, (YoloName[] Names, int Width, int Height, bool IsClassifier)> MetadataCache = new();
+    /// <summary>
+    ///     登记支持 ncnn 的内置模型。开启「YOLO 使用 ncnn」后这些模型缺产物属于错误配置，必须显式报错；
+    ///     其它模型（脚本自定义 onnx）从未承诺有 ncnn 产物，缺产物时走 ONNX Runtime 才是正常路径。
+    /// </summary>
+    private static readonly HashSet<BgiOnnxModel> RegisteredModels =
+    [
+        BgiOnnxModel.BgiWorld,
+        BgiOnnxModel.BgiFish,
+        BgiOnnxModel.BgiMine,
+        BgiOnnxModel.BgiTree,
+        BgiOnnxModel.BgiQClassify,
+        BgiOnnxModel.BgiAvatarSide,
+        BgiOnnxModel.BgiEClassify
+    ];
+
+    /// <summary>该模型是否属于登记支持 ncnn 的内置模型；未登记模型（脚本自定义）始终走 ONNX。</summary>
+    public static bool IsRegistered(BgiOnnxModel model) => RegisteredModels.Contains(model);
 
     /// <summary>已报告过 ncnn 启用的模型：预测器每场战斗重建，启用日志每个模型只报一次。</summary>
     private static readonly HashSet<string> LoggedActivations = new();
@@ -29,7 +44,7 @@ internal static class NcnnYoloBackend
         var gpuIndex = settings.EffectiveGpuIndex;
         var numThreads = settings.Yolo.Threads;
         var stem = Path.GetFileNameWithoutExtension(model.ModalPath);
-        var ncnnDir = Path.Combine(Path.GetDirectoryName(model.ModalPath) ?? ".", "Ncnn");
+        var ncnnDir = NcnnModelPaths.YoloModelDirectory(model);
         var paramPath = Path.Combine(ncnnDir, stem + ".param");
         var modelPath = Path.Combine(ncnnDir, stem + ".bin");
         if (!File.Exists(paramPath) || !File.Exists(modelPath))
@@ -42,7 +57,7 @@ internal static class NcnnYoloBackend
 
         try
         {
-            var (names, width, height, isClassifier) = MetadataCache.GetOrAdd(model.ModalPath, ReadMetadata);
+            var (names, width, height, isClassifier) = YoloOnnxMetadata.GetOrRead(model.ModalPath);
             IYoloPredictorBackend predictor =
                 new NcnnYoloPredictor(new NcnnShim(), paramPath, modelPath, names, width, height,
                     tuning: settings.Yolo, gpuIndex: gpuIndex, isClassifier: isClassifier);
@@ -61,60 +76,5 @@ internal static class NcnnYoloBackend
             logger.LogError(e, "[YOLO] ncnn 后端创建失败，{Model}", model.Name);
             throw new NcnnUnavailableException($"[YOLO] {model.Name} 的 ncnn 后端创建失败：{e.Message}");
         }
-    }
-
-    /// <summary>用一次性 CPU 会话读 Ultralytics 元数据（names/task）与静态输入尺寸；仅检测/分类可用。</summary>
-    private static (YoloName[] Names, int Width, int Height, bool IsClassifier) ReadMetadata(string onnxPath)
-    {
-        using var options = new SessionOptions();
-        options.AppendExecutionProvider_CPU();
-        using var session = new InferenceSession(onnxPath, options);
-        var metadata = session.ModelMetadata.CustomMetadataMap;
-        var isClassifier = false;
-        if (metadata.TryGetValue("task", out var task))
-        {
-            switch (task)
-            {
-                case "detect": break;
-                case "classify": isClassifier = true; break;
-                default: throw new InvalidOperationException($"ncnn 后端不支持任务类型 {task}: {onnxPath}");
-            }
-        }
-
-        if (!metadata.TryGetValue("names", out var namesText))
-            throw new InvalidOperationException($"模型缺少 names 元数据: {onnxPath}");
-        var names = ParseNames(namesText);
-        if (names.Length == 0)
-            throw new InvalidOperationException($"names 元数据解析为空: {namesText}");
-
-        foreach (var input in session.InputMetadata.Values)
-        {
-            var dims = input.Dimensions;
-            if (dims.Length == 4 && dims[2] > 0 && dims[3] > 0)
-                return (names, dims[3], dims[2], isClassifier);
-        }
-
-        throw new InvalidOperationException($"模型输入不是静态 NCHW: {onnxPath}");
-    }
-
-    /// <summary>
-    ///     解析 Ultralytics names 元数据，逐字符复刻 YoloSharp YoloMetadata.ParseNames
-    ///     （去大括号、", " 切分、": " 切分、去引号、下划线换空格），保证与被替换路线的类别名完全一致
-    ///     （如 'health_bar' → "health bar"）。
-    /// </summary>
-    private static YoloName[] ParseNames(string text)
-    {
-        text = text[1..^1]; // '{0: 'a', 1: 'b'}' => '0: 'a', 1: 'b''
-        var split = text.Split(", ");
-        var names = new YoloName[split.Length];
-        for (var i = 0; i < split.Length; i++)
-        {
-            var valueSplit = split[i].Split(": ");
-            var id = int.Parse(valueSplit[0]);
-            var name = valueSplit[1][1..^1].Replace('_', ' ');
-            names[id] = new YoloName(id, name);
-        }
-
-        return names;
     }
 }
