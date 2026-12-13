@@ -141,8 +141,21 @@ jobs:
 
       - name: Build release body
         shell: pwsh
+        env:
+          INPUT_RELEASE_NOTES: ${{ inputs.release_notes }}
         run: |
-          $notes = "${{ inputs.release_notes }}".Trim()
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $notes = if ($env:INPUT_RELEASE_NOTES) { $env:INPUT_RELEASE_NOTES.Trim() } else { "" }
+          if (-not $notes -and "${{ github.ref_type }}" -eq "tag" -and $env:RELEASE_TAG) {
+            git fetch --force origin "refs/tags/$($env:RELEASE_TAG):refs/tags/$($env:RELEASE_TAG)" 2>$null
+            $tagType = (git for-each-ref --format="%(objecttype)" "refs/tags/$($env:RELEASE_TAG)" 2>$null | Select-Object -First 1)
+            if ($tagType -eq "tag") {
+              $raw = git -c i18n.logOutputEncoding=utf-8 for-each-ref --format="%(contents)" "refs/tags/$($env:RELEASE_TAG)" 2>$null
+              if ($raw) {
+                $notes = ($raw -join "`n").Trim()
+              }
+            }
+          }
           $meta = @"
           构建来源：[Actions #${{ github.run_id }}](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }})
 
