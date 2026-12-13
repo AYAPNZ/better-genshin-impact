@@ -103,7 +103,7 @@ public class Dispatcher
     public async Task RunTask(SoloTask soloTask, CancellationTokenSource customCts)
     {
         // 创建链接的取消令牌源，任何一个取消都会触发
-        CancellationTokenSource linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(
             customCts.Token,
             CancellationContext.Instance.Cts.Token);
         await RunTask(soloTask, linkedCts.Token);
@@ -186,7 +186,7 @@ public class Dispatcher
                 return null;
 
             case "AutoFight":
-                await new AutoFightHandler().RunAsyncByScript(cancellationToken, null, _config);
+                await new AutoFightHandler().RunAsyncByScript(cancellationToken, null, _config, customCt.HasValue);
                 return null;
 
             case "AutoDomain":
@@ -392,6 +392,8 @@ public class Dispatcher
         }  
   
         CancellationToken cancellationToken = customCt ?? CancellationContext.Instance.Cts.Token;  
+        if (customCt.HasValue && param.CombatStrategyPath != AutoFightParam.ComboStrategyName)
+            param = param.ForExternalEndControl();
         var factory = GameTask.AutoFight.Factory.CombatTaskFactoryProvider.GetFactory(param.CombatStrategyPath);
         var fightTask = factory.CreateTask(param);
         await fightTask.Start(cancellationToken);  

@@ -1,4 +1,6 @@
+using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Input;
+using BetterGenshinImpact.Core.Simulator.Extensions;
 using BetterGenshinImpact.GameTask.AutoFight.Model;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.Helpers;
@@ -87,6 +89,7 @@ public class CombatCommand
 
     internal ESkillCdTracker.Attempt? ExecuteWithSkillAttempt(CombatScenes combatScenes, CombatCommand? lastCommand = null)
     {
+        if (FightExecutionContext.Current.Value is { } context) Avatar.ThrowIfFightCancelled(context.FightToken);
         var avatar = ResolveAvatar(combatScenes, lastCommand);
         if (avatar == null)
         {
@@ -153,6 +156,14 @@ public class CombatCommand
 
     private ESkillCdTracker.Attempt? ExecuteWithSkillAttempt(Avatar avatar)
     {
+        Avatar.ThrowIfFightCancelled(avatar.Ct);
+        if ((Method == Method.KeyDown || Method == Method.KeyPress) && FightExecutionContext.Current.Value is { } fight)
+        {
+            var vk = User32Helper.ToVk(Args![0]);
+            if (vk == User32.VK.VK_Q || KeyBindingsSettingsPageViewModel.MappingKey(vk) == GIActions.ElementalBurst.ToActionKey().ToVK())
+                fight.NotifyBurstSent();
+        }
+
         if (Method == Method.Skill)
         {
             var hold = Args != null && Args.Contains("hold");
@@ -169,7 +180,7 @@ public class CombatCommand
             else if (wait)
             {
                 // 等待e结束,同步等待
-                avatar.WaitSkillCd().Wait();
+                avatar.WaitSkillCd(avatar.Ct).GetAwaiter().GetResult();
             }
 
             return avatar.UseSkillWithAttempt(hold);
@@ -387,7 +398,7 @@ public class CombatCommand
                 for (var attempt = 0; attempt < 4; attempt++)
                 {
                     if (!ESkillCdTracker.IsCurrent(skillAttempt)) return null;
-                    ct.ThrowIfCancellationRequested();
+                    Avatar.ThrowIfFightCancelled(ct);
                     if (avatar.ManualSkillCd > 0 || skillAttempt.MeasuredUntil > DateTime.UtcNow)
                     {
                         cd = avatar.AfterUseSkill(skillAttempt);
@@ -400,13 +411,18 @@ public class CombatCommand
                         cd = avatar.AfterUseSkill(skillAttempt, region, frameTime: sampledAt);
                     }
                     if (cd > 0) break;
-                    if (attempt < 3) Thread.Sleep(100);
+                    if (attempt < 3) Avatar.FightSleep(100, ct);
                 }
                 if (avatar.ManualSkillCd > 0 && cd > 0)
                 {
                     ESkillCdTracker.RecordEstimate(skillAttempt, cd);
                 }
                 return cd;
+            }
+            catch (AutoGeniusInvokation.Exception.NormalEndException) when (ct.IsCancellationRequested)
+            {
+                // 后台 CD 采样取消时丢弃本次结果。
+                return null;
             }
             catch (OperationCanceledException)
             {
