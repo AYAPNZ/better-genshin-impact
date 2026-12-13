@@ -108,16 +108,40 @@ public partial class AutoFightConfig : ObservableObject
         private double _blockCheckBeforeBattleSeconds = 0;
 
         /// <summary>
-        /// 派蒙辅助检测：按L后当派蒙头像可见时提前跳出战斗结束检测
+        /// 派蒙检查模式：按下切换队伍后检测派蒙像素是否消失（关闭则使用原版黄条读条检测）
         /// </summary>
         [ObservableProperty]
-        private bool _paimonEndCheckEnabled = false;
+        private bool _paimonEndCheckEnabled = true;
 
         /// <summary>
-        /// 派蒙辅助检测延时（秒），默认为0.2秒
+        /// 派蒙检查延时（秒），默认为0.15秒
         /// </summary>
         [ObservableProperty]
-        private double _paimonEndCheckDelay = 0.2;
+        private double _paimonEndCheckDelay = 0.15;
+
+        /// <summary>
+        /// 派蒙检查模式下的二次检查
+        /// </summary>
+        [ObservableProperty]
+        private bool _paimonDoubleCheckEnabled = true;
+
+        /// <summary>
+        /// 派蒙二次检查间隔（毫秒），默认750ms
+        /// </summary>
+        [ObservableProperty]
+        private int _paimonDoubleCheckDelayMs = 750;
+
+        /// <summary>
+        /// 开启快速连续检查模式（后台持续检测战斗结束，与派蒙/读条判定方式解耦）
+        /// </summary>
+        [ObservableProperty]
+        private bool _fastContinuousCheckEnabled = false;
+
+        /// <summary>
+        /// 快速连续检查模式下，战斗前不检测结束的时间（毫秒），默认0ms
+        /// </summary>
+        [ObservableProperty]
+        private int _fastContinuousCheckWaitMs = 0;
 
         /// <summary>
         /// 与"敌人可见时跳过战斗结束检查"互斥：开启旋转寻找敌人时关闭跳过检查，

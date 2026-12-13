@@ -311,6 +311,10 @@ public partial class CheckFightFinish : Behaviour
             BlockCheckBeforeBattleSeconds = c.BlockCheckBeforeBattleSeconds,
             PaimonEndCheckEnabled = c.PaimonEndCheckEnabled,
             PaimonEndCheckDelay = c.PaimonEndCheckDelay,
+            PaimonDoubleCheckEnabled = c.PaimonDoubleCheckEnabled,
+            PaimonDoubleCheckDelayMs = c.PaimonDoubleCheckDelayMs,
+            FastContinuousCheckEnabled = c.FastContinuousCheckEnabled,
+            FastContinuousCheckWaitMs = c.FastContinuousCheckWaitMs,
         };
         _detectConfig = new AutoFightTask.TaskFightFinishDetectConfig(detectConfig);
     }
