@@ -141,6 +141,19 @@
                         <ColumnDefinition Width="180" />
                     </Grid.ColumnDefinitions>
                     <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
+                        <TextBlock Text="双开图快速开图" TextWrapping="Wrap" />
+                        <TextBlock Text="尝试提前触发地图动画以缩短开图等待，稳定性要求高时建议保持关闭" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
+                                   Foreground="{DynamicResource TextFillColorTertiaryBrush}" />
+                    </StackPanel>
+                    <ui:ToggleSwitch Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right" IsChecked="{Binding UseFastOpenMap, Mode=TwoWay}" />
+                </Grid>
+
+                <Grid Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="180" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,24,0">
                         <TextBlock Text="记录传送性能探针日志（DebugProbeMode）" TextWrapping="Wrap" />
                         <TextBlock Text="开启后在传送结束时输出一行 [GeminiProbe] 耗时汇总日志，不写磁盘文件" FontSize="12" TextWrapping="Wrap" Margin="0,3,0,0"
                                    Foreground="{DynamicResource TextFillColorTertiaryBrush}" />

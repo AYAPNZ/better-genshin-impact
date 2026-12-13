@@ -37,11 +37,36 @@ internal static class TeleportLoadingDetector
     {
         if (bgr == null || bgr.Empty()) return false;
         var scale = TaskContext.Instance().SystemInfo.ScaleTo1080PRatio;
+        return IsLoadingScreen(bgr, scale);
+    }
+
+    public static bool IsLoadingScreen(Mat bgr, double scale)
+    {
+        if (bgr == null || bgr.Empty()) return false;
         int x = (int)(RoiX1080P * scale);
         int y = (int)(RoiY1080P * scale);
         int w = (int)(RoiW1080P * scale);
         int h = (int)(RoiH1080P * scale);
         return IsLoadingScreen(bgr, x, y, w, h);
+    }
+
+    public static double ComputeCenterLuminance(Mat bgr, double scale)
+    {
+        if (bgr == null || bgr.Empty()) return 0.0;
+        int x = Math.Max(0, (int)(RoiX1080P * scale));
+        int y = Math.Max(0, (int)(RoiY1080P * scale));
+        int w = Math.Min((int)(RoiW1080P * scale), bgr.Width - x);
+        int h = Math.Min((int)(RoiH1080P * scale), bgr.Height - y);
+        if (w <= 0 || h <= 0) return 0.0;
+
+        using var roi = new Mat(bgr, new Rect(x, y, w, h));
+        using var gray = roi.Channels() == 1 ? roi.Clone() : new Mat();
+        if (roi.Channels() != 1)
+        {
+            Cv2.CvtColor(roi, gray, ColorConversionCodes.BGR2GRAY);
+        }
+
+        return Cv2.Mean(gray).Val0;
     }
 
     /// <summary>

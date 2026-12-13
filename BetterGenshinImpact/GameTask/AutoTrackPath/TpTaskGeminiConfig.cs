@@ -24,7 +24,8 @@ public partial class TpTaskGeminiConfig : ObservableValidator
     public const double DefaultCostDragFixedMs = 215.0;
     public const double DefaultCostDragMsPer100Px = 10.0;
     public const double DefaultCostLocalLocateMs = 55.0;
-    public const double DefaultCostSecondarySelectMs = 260.0;
+    public const double DefaultCostSecondarySelectMs = 595.0;
+    public const int DefaultCompletionPollIntervalMilliseconds = 200;
 
     [ObservableProperty]
     [NotifyDataErrorInfo]
@@ -82,6 +83,9 @@ public partial class TpTaskGeminiConfig : ObservableValidator
     private bool _enableParallelMiniMapLocate = true;
 
     [ObservableProperty]
+    private bool _useFastOpenMap = false;
+
+    [ObservableProperty]
     private bool _debugProbeMode = false;
 
     [ObservableProperty]
@@ -131,6 +135,7 @@ public partial class TpTaskGeminiConfig : ObservableValidator
             WheelZoomMaxDelta = ClampFinite(WheelZoomMaxDelta, 0.1, 2.5, DefaultWheelZoomMaxDelta),
             AllowDragOutsideWindow = AllowDragOutsideWindow,
             EnableParallelMiniMapLocate = EnableParallelMiniMapLocate,
+            UseFastOpenMap = UseFastOpenMap,
             DebugProbeMode = DebugProbeMode,
             CostSwitchAreaMs = ClampFinite(CostSwitchAreaMs, 50.0, 5000.0, DefaultCostSwitchAreaMs),
             CostZoomSliderBaseMs = ClampFinite(CostZoomSliderBaseMs, 30.0, 3000.0, DefaultCostZoomSliderBaseMs),
@@ -155,6 +160,7 @@ public partial class TpTaskGeminiConfig : ObservableValidator
         WheelZoomMaxDelta = DefaultWheelZoomMaxDelta;
         AllowDragOutsideWindow = true;
         EnableParallelMiniMapLocate = true;
+        UseFastOpenMap = false;
         DebugProbeMode = false;
         CostSwitchAreaMs = DefaultCostSwitchAreaMs;
         CostZoomSliderBaseMs = DefaultCostZoomSliderBaseMs;

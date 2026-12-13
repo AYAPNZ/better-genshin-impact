@@ -233,6 +233,35 @@ internal sealed class SwitchAreaRegionAssets
         return null;
     }
 
+    public (Rect Rect, bool IsSelected)? MatchInAllCellsWithSelection(ImageRegion ra, string areaName)
+    {
+        var primary = TryMatchWithScore(ra, Get(areaName));
+        var secondary = TryMatchWithScore(ra, GetB(areaName));
+        if (secondary is { } selected && (primary is null || selected.Score > primary.Value.Score))
+        {
+            return (selected.Rect, true);
+        }
+
+        return primary is { } unselected ? (unselected.Rect, false) : null;
+    }
+
+    private static (Rect Rect, double Score)? TryMatchWithScore(ImageRegion ra, RecognitionObject? templateRo)
+    {
+        if (templateRo == null)
+        {
+            return null;
+        }
+
+        using var hit = ra.Find(templateRo);
+        double score = hit.MatchScore ?? 0d;
+        if (hit.IsExist() && SwitchAreaTemplateMatchDecisions.IsHit(score, templateRo.Threshold))
+        {
+            return (new Rect(hit.X, hit.Y, hit.Width, hit.Height), score);
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// 取某地区的第二层 b 变体模板识别对象；未配置 / 模板缺失返回 null。
     /// </summary>
