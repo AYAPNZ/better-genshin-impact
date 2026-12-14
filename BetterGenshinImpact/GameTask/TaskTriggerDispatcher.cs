@@ -39,6 +39,29 @@ namespace BetterGenshinImpact.GameTask
         private int _inferencePauseCount;
         private long? _lastPickupFrameIdentity;
 
+        // 退出时容器可能已释放。永久暂停单例，避免已排队的 Tick 在租约归还后恢复。
+        private static volatile System.Timers.Timer? _instanceTimer;
+        private static volatile bool _exiting;
+
+        internal static void StopForExit()
+        {
+            SignalExit();
+            DrainForExit();
+        }
+
+        internal static void SignalExit()
+        {
+            _exiting = true;
+            _instanceTimer?.Stop();
+        }
+
+        internal static void DrainForExit()
+        {
+            // Tick 可能正同步等待 UI，不能在退出线程上无限等锁。原生调用另由 shim 排空。
+            if (Monitor.TryEnter(_locker, TimeSpan.FromSeconds(1)))
+                Monitor.Exit(_locker);
+        }
+
         public IDisposable PauseForInference()
         {
             // Tick 持有此锁执行识别，获取锁后可确保上一帧已结束。
@@ -128,6 +151,7 @@ namespace BetterGenshinImpact.GameTask
             _metricsService = metricsService;
             _maskWindowHost = maskWindowHost;
             _timer.Elapsed += Tick;
+            _instanceTimer = _timer;
             //_timer.Tick += Tick;
         }
 
@@ -248,7 +272,7 @@ namespace BetterGenshinImpact.GameTask
             // 启动定时器
             _frameIndex = 0;
             _timer.Interval = interval;
-            if (!_timer.Enabled)
+            if (!_exiting && !_timer.Enabled)
             {
                 _timer.Start();
             }
@@ -279,7 +303,7 @@ namespace BetterGenshinImpact.GameTask
 
         public void StartTimer()
         {
-            if (!_timer.Enabled)
+            if (!_exiting && !_timer.Enabled)
             {
                 _timer.Start();
             }
@@ -314,7 +338,7 @@ namespace BetterGenshinImpact.GameTask
                     // 正在执行时跳过
                     return;
                 }
-                if (_inferencePauseCount > 0) return;
+                if (_exiting || _inferencePauseCount > 0) return;
 
                 var runtime = _runtime;
                 if (runtime == null)

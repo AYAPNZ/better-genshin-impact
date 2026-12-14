@@ -398,31 +398,45 @@ public partial class App : Application
     /// </summary>
     protected override async void OnExit(ExitEventArgs e)
     {
-        base.OnExit(e);
-
-        ConsoleHelper.WriteLine("BetterGI 应用程序正在关闭...");
-
-        // 写入防抖窗口内尚未落盘的配置改动
         try
         {
-            _host.Services.GetService<IConfigService>()?.Flush();
+            RunExitStep(TaskTriggerDispatcher.SignalExit);
+            NcnnShim.SignalExit();
+            RunExitStep(() => base.OnExit(e));
+            RunExitStep(() => ConsoleHelper.WriteLine("BetterGI 应用程序正在关闭..."));
+            RunExitStep(() => _host.Services.GetService<IConfigService>()?.Flush());
+            RunExitStep(TaskTriggerDispatcher.DrainForExit);
+            RunExitStep(NcnnShim.DrainForExit);
+            RunExitStep(TempManager.CleanUp);
+
+            await StopSafelyAsync(() => _host.Services.GetRequiredService<InferenceRuntimeService>().StopAsync());
+            await StopSafelyAsync(() => _host.Services.GetRequiredService<OnnxRuntimeInstaller>().StopAsync());
+            await StopSafelyAsync(() => _host.Services.GetRequiredService<InferenceModelDiagnostics>().StopAsync());
+            await StopSafelyAsync(() => _host.StopAsync());
         }
         catch (Exception ex)
         {
             Debug.WriteLine(ex);
         }
+        finally
+        {
+            RunExitStep(_host.Dispose);
+            NcnnShim.TryDestroyGpuInstance();
+            RunExitStep(Log.CloseAndFlush);
+            RunExitStep(ConsoleHelper.FreeConsoleWindow);
+        }
+    }
 
-        TempManager.CleanUp();
+    private static void RunExitStep(Action step)
+    {
+        try { step(); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+    }
 
-        await _host.Services.GetRequiredService<InferenceRuntimeService>().StopAsync();
-        await _host.Services.GetRequiredService<OnnxRuntimeInstaller>().StopAsync();
-        await _host.Services.GetRequiredService<InferenceModelDiagnostics>().StopAsync();
-        await _host.StopAsync();
-        _host.Dispose();
-        Log.CloseAndFlush();
-
-        // 释放控制台窗口
-        ConsoleHelper.FreeConsoleWindow();
+    private static async Task StopSafelyAsync(Func<Task> stop)
+    {
+        try { await stop(); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
     }
 
     /// <summary>
@@ -438,6 +452,15 @@ public partial class App : Application
 
         //非UI线程未捕获异常处理事件(例如自己创建的一个子线程)
         AppDomain.CurrentDomain.UnhandledException += CurrentDomainUnhandledException;
+
+        // async void OnExit 首次挂起后可能不再恢复，必须在 DLL 卸载前同步兜底。
+        NcnnShim.RegisterAppExitHandler(OnProcessExitDestroyNcnn);
+    }
+
+    private static void OnProcessExitDestroyNcnn(object? sender, EventArgs e)
+    {
+        RunExitStep(TaskTriggerDispatcher.StopForExit);
+        NcnnShim.TryDestroyGpuInstance();
     }
 
     private static void TaskSchedulerUnobservedTaskException(object? sender, UnobservedTaskExceptionEventArgs e)

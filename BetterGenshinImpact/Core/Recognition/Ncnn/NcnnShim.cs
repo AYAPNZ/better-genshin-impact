@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Threading;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -47,6 +49,37 @@ public sealed class NcnnShim : INcnnShim
     /// </summary>
     public const string ShimMissingOrOutdatedText =
         "ncnn_shim.dll 缺失或版本过旧（缺少 shim_create_ex / shim_infer_ex）";
+
+    // 销毁锁序：DestroyGate -> Lifetime 写锁 -> LibraryLock。推理只持读锁。
+    private static readonly object DestroyGate = new();
+    private static int _exitRegistered;
+    private static volatile EventHandler? _appExitHandler;
+    private static readonly ReaderWriterLockSlim Lifetime = new();
+    private static readonly ConcurrentDictionary<nint, DestroyDelegate> LiveNets = new();
+    private static volatile bool _closing;
+    private static bool _destroyed;
+
+    private readonly struct NativeCall : IDisposable
+    {
+        public NativeCall()
+        {
+            Lifetime.EnterReadLock();
+            if (!_closing) return;
+            Lifetime.ExitReadLock();
+            throw new ObjectDisposedException(nameof(NcnnShim));
+        }
+
+        public void Dispose() => Lifetime.ExitReadLock();
+    }
+
+    internal static void SignalExit() => _closing = true;
+
+    internal static void DrainForExit()
+    {
+        // 不在 UI 线程无限等待驱动。最终销毁必须再次取得独占锁。
+        if (Lifetime.TryEnterWriteLock(TimeSpan.FromSeconds(5)))
+            Lifetime.ExitWriteLock();
+    }
 
     private readonly nint _library;
     private readonly DestroyDelegate _destroy;
@@ -100,6 +133,7 @@ public sealed class NcnnShim : INcnnShim
     /// </summary>
     public NcnnShim(string? dllPath = null)
     {
+        using var call = new NativeCall();
         _library = GetLibrary(dllPath);
         _createEx = GetExport<CreateExDelegate>(_library, "shim_create_ex");
         _inferEx = GetExport<InferExDelegate>(_library, "shim_infer_ex");
@@ -116,6 +150,7 @@ public sealed class NcnnShim : INcnnShim
     {
         try
         {
+            using var call = new NativeCall();
             var library = GetLibrary(null);
             return NativeLibrary.TryGetExport(library, "shim_create_ex", out _)
                 && NativeLibrary.TryGetExport(library, "shim_infer_ex", out _);
@@ -129,12 +164,26 @@ public sealed class NcnnShim : INcnnShim
     /// <summary>创建会话：全部参数经由版本化结构下发，且在 load_param 之前写入。</summary>
     public nint Create(NcnnNetOptions options)
     {
+        using var call = new NativeCall();
         // 原生侧在 shim_create_ex 内部同步读取路径字符串，必须等调用返回后才能释放。
         using var native = NativeOptions.Create(options);
-        return _createEx(native.Pointer);
+        var net = _createEx(native.Pointer);
+        if (net != 0) LiveNets[net] = _destroy;
+        return net;
     }
 
-    public void Destroy(nint handle) => _destroy(handle);
+    public void Destroy(nint handle)
+    {
+        Lifetime.EnterReadLock();
+        try
+        {
+            if (LiveNets.TryRemove(handle, out var destroy)) destroy(handle);
+        }
+        finally
+        {
+            Lifetime.ExitReadLock();
+        }
+    }
 
     /// <summary>
     ///     多输入多输出推理：输出带 dims/w/h/c/elembits/cstep，数据已由 shim 拷成紧凑 fp32。
@@ -143,6 +192,7 @@ public sealed class NcnnShim : INcnnShim
         IReadOnlyList<NcnnInput> inputs, IReadOnlyList<string> outputNames,
         NcnnExtractorOptions? extractor = null)
     {
+        using var call = new NativeCall();
         if (inputs.Count == 0 || outputNames.Count == 0) return [];
 
         var pinned = new List<GCHandle>(inputs.Count);
@@ -250,6 +300,7 @@ public sealed class NcnnShim : INcnnShim
 
     private static string[] QueryBlobNames(nint handle, GetCountDelegate countFn, GetNameDelegate nameFn)
     {
+        using var call = new NativeCall();
         var count = countFn(handle);
         if (count <= 0) return [];
         var names = new string[count];
@@ -274,47 +325,57 @@ public sealed class NcnnShim : INcnnShim
     private static readonly object DeviceLock = new();
     private static NcnnDeviceQuery? _devices;
 
+    internal static void RegisterAppExitHandler(EventHandler handler)
+    {
+        _appExitHandler = handler;
+        EnsureExitRegistered();
+    }
+
+    private static void EnsureExitRegistered()
+    {
+        // 只订阅一次，避免交接期间两个 ProcessExit 回调各等一次写锁。
+        if (Interlocked.Exchange(ref _exitRegistered, 1) != 0) return;
+        AppDomain.CurrentDomain.ProcessExit += static (sender, e) =>
+        {
+            if (_appExitHandler is { } handler) handler(sender, e);
+            else TryDestroyGpuInstance();
+        };
+    }
+
     private static nint GetLibrary(string? dllPath)
     {
         // 缓存键：裸名模式用固定键（dllPath 为 null 会破坏字典查找）
         var key = string.IsNullOrEmpty(dllPath) ? ShimLibraryName : dllPath;
         lock (LibraryLock)
         {
+            nint CacheLibrary(nint loaded)
+            {
+                EnsureExitRegistered();
+                return Libraries[key] = loaded;
+            }
+
             if (Libraries.TryGetValue(key, out var library)) return library;
-            if (string.IsNullOrEmpty(dllPath))
+            if (!string.IsNullOrEmpty(dllPath)) return CacheLibrary(NativeLibrary.Load(dllPath));
+            // 候选按序探测（全部命中即用绝对路径 Load，不依赖 deps.json 探测——
+            // 单文件发布嵌入 deps 且 Assembly.Location 为空，assembly 重载解析不可靠）：
+            // 1) 标准机制：deps.json 探测（普通构建命中 runtimes/win-x64/native/）
+            if (NativeLibrary.TryLoad(ShimLibraryName, typeof(NcnnShim).Assembly, null, out library))
+                return CacheLibrary(library);
+            // 2) 单文件发布（PublishSingleFile）：native 库扁平化到 exe 旁
+            // 3) runtimes 树（BaseDirectory + runtimes/win-x64/native/）
+            var baseDir = AppContext.BaseDirectory;
+            foreach (var candidate in new[]
+                     {
+                         Path.Combine(baseDir, ShimLibraryName + ".dll"),
+                         Path.Combine(baseDir, "runtimes", "win-x64", "native", ShimLibraryName + ".dll"),
+                     })
             {
-                // 候选按序探测（全部命中即用绝对路径 Load，不依赖 deps.json 探测——
-                // 单文件发布嵌入 deps 且 Assembly.Location 为空，assembly 重载解析不可靠）：
-                // 1) 标准机制：deps.json 探测（普通构建命中 runtimes/win-x64/native/）
-                if (NativeLibrary.TryLoad(ShimLibraryName, typeof(NcnnShim).Assembly, null, out library))
-                {
-                    Libraries[key] = library;
-                    return library;
-                }
-                // 2) 单文件发布（PublishSingleFile）：native 库扁平化到 exe 旁
-                // 3) runtimes 树（BaseDirectory + runtimes/win-x64/native/）
-                var baseDir = AppContext.BaseDirectory;
-                foreach (var candidate in new[]
-                         {
-                             Path.Combine(baseDir, ShimLibraryName + ".dll"),
-                             Path.Combine(baseDir, "runtimes", "win-x64", "native", ShimLibraryName + ".dll"),
-                         })
-                {
-                    if (!File.Exists(candidate)) continue;
-                    library = NativeLibrary.Load(candidate);
-                    Libraries[key] = library;
-                    return library;
-                }
-                throw new NcnnUnavailableException(
-                    "ncnn_shim.dll 加载失败：exe 旁与 runtimes/win-x64/native/ 均未找到运行库"
-                    + "（应由 NuGet 包 BetterGI.NcnnShim 随构建/发布部署）。");
+                if (!File.Exists(candidate)) continue;
+                return CacheLibrary(NativeLibrary.Load(candidate));
             }
-            else
-            {
-                library = NativeLibrary.Load(dllPath);
-            }
-            Libraries[key] = library;
-            return library;
+            throw new NcnnUnavailableException(
+                "ncnn_shim.dll 加载失败：exe 旁与 runtimes/win-x64/native/ 均未找到运行库"
+                + "（应由 NuGet 包 BetterGI.NcnnShim 随构建/发布部署）。");
         }
     }
 
@@ -352,19 +413,43 @@ public sealed class NcnnShim : INcnnShim
     {
         try
         {
-            lock (LibraryLock)
+            // 另一个退出线程可能已在拆驱动，必须等它完成，不能按排空超时放行。
+            lock (DestroyGate)
             {
-                if (Libraries.Count == 0) return false; // 本进程从未用过 ncnn：连库都不加载
-                // 逐个已加载的模块调用：显式路径加载与裸名加载可能同时存在缓存条目，
-                // 只要任一模块带该导出就说明是同一份 ncnn 全局状态（同路径重复 Load 不会产生第二份）。
-                var destroyed = false;
-                foreach (var library in Libraries.Values)
+                if (_destroyed) return true;
+                SignalExit();
+                if (!Lifetime.TryEnterWriteLock(TimeSpan.FromSeconds(5))) return false;
+                try
                 {
-                    if (!NativeLibrary.TryGetExport(library, "shim_destroy_gpu_instance", out var address)) continue;
-                    Marshal.GetDelegateForFunctionPointer<DestroyGpuInstanceDelegate>(address)();
-                    destroyed = true;
+                    HashSet<nint> libraries;
+                    lock (LibraryLock) libraries = new(Libraries.Values);
+
+                    // ProcessExit 可能先于宿主释放。先释放仍存活的 Net，迟到的 Dispose 将直接跳过。
+                    foreach (var handle in LiveNets.Keys)
+                    {
+                        try
+                        {
+                            if (LiveNets.TryRemove(handle, out var destroy)) destroy(handle);
+                        }
+                        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+                    }
+
+                    foreach (var library in libraries)
+                    {
+                        try
+                        {
+                            if (!NativeLibrary.TryGetExport(library, "shim_destroy_gpu_instance", out var address)) continue;
+                            Marshal.GetDelegateForFunctionPointer<DestroyGpuInstanceDelegate>(address)();
+                            _destroyed = true;
+                        }
+                        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+                    }
+                    return _destroyed;
                 }
-                return destroyed;
+                finally
+                {
+                    Lifetime.ExitWriteLock();
+                }
             }
         }
         catch (Exception ex)
@@ -384,6 +469,7 @@ public sealed class NcnnShim : INcnnShim
 
     private static NcnnDeviceQuery QueryDevicesCore(string dllPath)
     {
+        using var call = new NativeCall();
         var library = RequireLibrary(dllPath);
         if (!NativeLibrary.TryGetExport(library, "shim_get_device_count", out var countAddress)
             || !NativeLibrary.TryGetExport(library, "shim_get_device_name", out var nameAddress))
@@ -415,6 +501,7 @@ public sealed class NcnnShim : INcnnShim
     /// <summary>读取单个设备的完整能力与显存预算；查询失败即抛错，不返回半残详情。</summary>
     public static NcnnDeviceDetails QueryDeviceDetails(int index, string? dllPath = null)
     {
+        using var call = new NativeCall();
         var library = RequireLibrary(dllPath);
         if (!NativeLibrary.TryGetExport(library, "shim_get_device_info", out var address))
             throw new NotSupportedException("ncnn_shim.dll 版本过旧：缺少 shim_get_device_info，无法读取设备详情。");
@@ -453,6 +540,7 @@ public sealed class NcnnShim : INcnnShim
     /// <summary>显存预算（MB）；驱动未提供预算时返回 0 表示未知。</summary>
     public static uint QueryHeapBudget(int index, string? dllPath = null)
     {
+        using var call = new NativeCall();
         var library = RequireLibrary(dllPath);
         if (!NativeLibrary.TryGetExport(library, "shim_get_heap_budget", out var address))
             throw new NotSupportedException("ncnn_shim.dll 版本过旧：缺少 shim_get_heap_budget。");
@@ -465,6 +553,7 @@ public sealed class NcnnShim : INcnnShim
     /// </summary>
     public static NcnnNetOptions QueryDefaultOptions(string? dllPath = null)
     {
+        using var call = new NativeCall();
         var library = RequireLibrary(dllPath);
         if (!NativeLibrary.TryGetExport(library, "shim_get_default_options", out var address))
             throw new NotSupportedException("ncnn_shim.dll 版本过旧：缺少 shim_get_default_options。");

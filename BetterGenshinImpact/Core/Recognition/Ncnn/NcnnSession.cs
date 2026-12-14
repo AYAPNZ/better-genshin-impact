@@ -27,7 +27,6 @@ internal sealed class NcnnSession : IDisposable
     private readonly int _maxSessions;
     private readonly SemaphoreSlim _gate;
     private readonly object _createLock = new();
-    private readonly List<nint> _owned = [];
     private readonly Stack<nint> _idle = [];
     private bool _disposed;
 
@@ -97,12 +96,12 @@ internal sealed class NcnnSession : IDisposable
     /// <summary>租用一个会话；并行数用尽时阻塞等待归还。</summary>
     private nint Rent()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
         _gate.Wait();
         try
         {
             lock (_createLock)
             {
+                ObjectDisposedException.ThrowIf(_disposed, this);
                 if (_idle.Count > 0) return _idle.Pop();
             }
 
@@ -118,19 +117,22 @@ internal sealed class NcnnSession : IDisposable
     /// <summary>归还会话；已释放的会话直接销毁句柄。</summary>
     private void Return(nint net)
     {
-        if (net == nint.Zero)
+        try
+        {
+            lock (_createLock)
+            {
+                if (!_disposed)
+                {
+                    _idle.Push(net);
+                    return;
+                }
+            }
+            _shim.Destroy(net);
+        }
+        finally
         {
             _gate.Release();
-            return;
         }
-
-        // Dispose 时已统一销毁全部句柄（含租出中的），归还路径不能再销毁一次。
-        if (!_disposed)
-        {
-            lock (_createLock) _idle.Push(net);
-        }
-
-        _gate.Release();
     }
 
     private nint CreateNet()
@@ -140,28 +142,26 @@ internal sealed class NcnnSession : IDisposable
             throw new InvalidOperationException(
                 $"ncnn 会话创建失败（{Path.GetFileName(_template.ParamPath)}，并行上限 {_maxSessions}）");
 
-        lock (_createLock) _owned.Add(net);
         return net;
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-
-        List<nint> owned;
+        // 租出中的 Net 仍可能在推理，由 Return 负责销毁。
+        nint[] idle;
         lock (_createLock)
         {
-            owned = [.. _owned];
-            _owned.Clear();
+            if (_disposed) return;
+            _disposed = true;
+            idle = _idle.ToArray();
             _idle.Clear();
         }
 
-        foreach (var net in owned)
+        foreach (var net in idle)
         {
-            if (net != nint.Zero) _shim.Destroy(net);
+            try { _shim.Destroy(net); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
         }
-
-        // 故意不 Dispose 信号量：租约可能在会话释放后归还，Release 需要它仍然可用（SemaphoreSlim 无句柄，随 GC 回收）。
+        // 租约可能在会话释放后归还，保留信号量供 Release 使用。
     }
 }
