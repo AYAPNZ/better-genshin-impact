@@ -136,13 +136,13 @@ public class ImageRegion : Region
             Mat? ownedRoiView = null;
             try
             {
-                var roi = GetTemplateMatchSource(ro, out ownedRoi);
-
                 if (!ImageRegionReferenceSearchHelper.TryGetReferenceSearchRegion(this, ro, out var effectiveRegionOfInterest, out var effectiveReferenceBoundingBoxSize))
                 {
                     failAction?.Invoke();
                     return new Region();
                 }
+
+                var roi = GetTemplateMatchSource(ro, effectiveRegionOfInterest, out ownedRoiView, out ownedRoi);
 
                 // 参考搜索会根据输入截图尺寸同步缩放模板和 mask，普通搜索则直接复用原始 Mat。
                 var effectiveTemplate = ImageRegionReferenceSearchHelper.GetEffectiveTemplate(ro, template, effectiveReferenceBoundingBoxSize, out var shouldDisposeTemplate);
@@ -151,23 +151,6 @@ public class ImageRegion : Region
                 try
                 {
                     effectiveMask = ImageRegionReferenceSearchHelper.GetEffectiveMask(ro.MaskMat, effectiveTemplate, out shouldDisposeMask);
-
-                    if (effectiveRegionOfInterest != default)
-                    {
-                        // TODO roi 是可以加缓存的
-                        if (!(0 <= effectiveRegionOfInterest.X && 0 <= effectiveRegionOfInterest.Width &&
-                              effectiveRegionOfInterest.X + effectiveRegionOfInterest.Width <= roi.Cols
-                              && 0 <= effectiveRegionOfInterest.Y && 0 <= effectiveRegionOfInterest.Height &&
-                              effectiveRegionOfInterest.Y + effectiveRegionOfInterest.Height <= roi.Rows))
-                        {
-                            TaskControl.Logger.LogError("在图像{W1}x{H1}中查找模板,名称：{Name},ROI位置{X2}x{Y2},区域{H2}x{W2},边界溢出！",
-                                roi.Width, roi.Height, ro.Name, effectiveRegionOfInterest.X, effectiveRegionOfInterest.Y,
-                                effectiveRegionOfInterest.Width, effectiveRegionOfInterest.Height);
-                        }
-
-                        ownedRoiView = new Mat(roi, effectiveRegionOfInterest);
-                        roi = ownedRoiView;
-                    }
 
                     if (roi.Width < effectiveTemplate.Width || roi.Height < effectiveTemplate.Height)
                     {
@@ -405,13 +388,13 @@ public class ImageRegion : Region
             Mat? ownedRoiView = null;
             try
             {
-                var roi = GetTemplateMatchSource(ro, out ownedRoi);
-
                 if (!ImageRegionReferenceSearchHelper.TryGetReferenceSearchRegion(this, ro, out var effectiveRegionOfInterest, out var effectiveReferenceBoundingBoxSize))
                 {
                     failAction?.Invoke();
                     return [];
                 }
+
+                var roi = GetTemplateMatchSource(ro, effectiveRegionOfInterest, out ownedRoiView, out ownedRoi);
 
                 // 参考搜索会根据输入截图尺寸同步缩放模板和 mask，普通搜索则直接复用原始 Mat。
                 var effectiveTemplate = ImageRegionReferenceSearchHelper.GetEffectiveTemplate(ro, template, effectiveReferenceBoundingBoxSize, out var shouldDisposeTemplate);
@@ -420,12 +403,6 @@ public class ImageRegion : Region
                 try
                 {
                     effectiveMask = ImageRegionReferenceSearchHelper.GetEffectiveMask(ro.MaskMat, effectiveTemplate, out shouldDisposeMask);
-
-                    if (effectiveRegionOfInterest != default)
-                    {
-                        ownedRoiView = new Mat(roi, effectiveRegionOfInterest);
-                        roi = ownedRoiView;
-                    }
 
                     if (roi.Width < effectiveTemplate.Width || roi.Height < effectiveTemplate.Height)
                     {
@@ -545,24 +522,51 @@ public class ImageRegion : Region
         }
     }
 
-    private Mat GetTemplateMatchSource(RecognitionObject ro, out Mat? ownedSource)
+    private Mat GetTemplateMatchSource(RecognitionObject ro, Rect effectiveRoi, out Mat? ownedView, out Mat? ownedConverted)
     {
-        ownedSource = null;
+        ownedView = null;
+        ownedConverted = null;
+        bool hasRoi = effectiveRoi != default;
+        if (hasRoi && effectiveRoi.ClampTo(SrcMat) != effectiveRoi)
+        {
+            TaskControl.Logger.LogError("在图像{W1}x{H1}中查找模板,名称：{Name},ROI位置{X2}x{Y2},区域{H2}x{W2},边界溢出！",
+                SrcMat.Width, SrcMat.Height, ro.Name, effectiveRoi.X, effectiveRoi.Y, effectiveRoi.Width, effectiveRoi.Height);
+            throw new ArgumentOutOfRangeException(nameof(effectiveRoi));
+        }
+
+        var source = SrcMat;
+        if (!ro.Use3Channels)
+        {
+            bool small = hasRoi && (long)effectiveRoi.Width * effectiveRoi.Height * 2 < (long)SrcMat.Width * SrcMat.Height;
+            if (_cacheGreyMat != null || (!ro.UseBinaryMatch && !small))
+                source = CacheGreyMat;
+        }
+
+        if (hasRoi)
+        {
+            ownedView = new Mat(source, effectiveRoi);
+            source = ownedView;
+        }
+
         if (ro.Use3Channels)
         {
-            ownedSource = new Mat();
-            Cv2.CvtColor(SrcMat, ownedSource, ColorConversionCodes.BGRA2BGR);
-            return ownedSource;
+            if (source.Channels() != 4) return source;
+            ownedConverted = new Mat();
+            Cv2.CvtColor(source, ownedConverted, ColorConversionCodes.BGRA2BGR);
+            return ownedConverted;
         }
 
-        if (ro.UseBinaryMatch)
+        if (source.Channels() != 1)
         {
-            ownedSource = new Mat();
-            Cv2.Threshold(CacheGreyMat, ownedSource, ro.BinaryThreshold, 255, ThresholdTypes.Binary);
-            return ownedSource;
+            ownedConverted = new Mat();
+            Cv2.CvtColor(source, ownedConverted, ColorConversionCodes.BGR2GRAY);
+            source = ownedConverted;
         }
+        if (!ro.UseBinaryMatch) return source;
 
-        return CacheGreyMat;
+        ownedConverted ??= new Mat();
+        Cv2.Threshold(source, ownedConverted, ro.BinaryThreshold, 255, ThresholdTypes.Binary);
+        return ownedConverted;
     }
 
     internal static string ApplyTextReplacements(string text, IReadOnlyDictionary<string, string[]> replacements)

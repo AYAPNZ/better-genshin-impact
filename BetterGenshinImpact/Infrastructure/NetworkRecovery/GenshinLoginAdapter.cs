@@ -15,14 +15,6 @@ namespace BetterGenshinImpact.Infrastructure.NetworkRecovery;
 
 public sealed class GenshinLoginAdapter : ILoginAdapter
 {
-    private static readonly string[] NetworkErrorTexts =
-    [
-        "连接超时",
-        "连接已断开",
-        "网络错误",
-        "无法登录服务器"
-    ];
-
     private static readonly string[] LoginTexts = ["登录其他账号", "忘记密码", "进入游戏"];
 
     public string Name => "原神登录适配器";
@@ -33,29 +25,22 @@ public sealed class GenshinLoginAdapter : ILoginAdapter
     {
         cancellationToken.ThrowIfCancellationRequested();
         using var screen = TaskControl.CaptureToRectArea();
+        if (Bv.TryDetectNetworkDisconnectModal(screen, out _))
+        {
+            return Task.FromResult(LoginScreenState.NetworkError);
+        }
         if (Bv.IsInMainUi(screen))
         {
             return Task.FromResult(LoginScreenState.MainUi);
         }
 
-        using var networkError = screen.Find(RecognitionObject.OcrMatch(
-            0,
-            0,
-            screen.Width,
-            screen.Height,
-            NetworkErrorTexts));
-        if (networkError.IsExist())
+        using var result = screen.Find(RecognitionObject.Ocr(0, 0, screen.Width, screen.Height));
+        if (Bv.NetworkDisconnectKeywords.Any(result.Text.Contains))
         {
             return Task.FromResult(LoginScreenState.NetworkError);
         }
 
-        using var loginRequired = screen.Find(RecognitionObject.OcrMatch(
-            0,
-            0,
-            screen.Width,
-            screen.Height,
-            LoginTexts));
-        return Task.FromResult(loginRequired.IsExist()
+        return Task.FromResult(LoginTexts.Any(result.Text.Contains)
             ? LoginScreenState.LoginRequired
             : LoginScreenState.Unknown);
     }
@@ -66,6 +51,14 @@ public sealed class GenshinLoginAdapter : ILoginAdapter
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var screen = TaskControl.CaptureToRectArea();
+            if (Bv.TryDetectNetworkDisconnectModal(screen, out var confirmRect))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var button = screen.Derive(confirmRect);
+                button.Click();
+                await Task.Delay(300, cancellationToken);
+                return true;
+            }
             var matches = screen.FindMulti(RecognitionObject.Ocr(0, 0, screen.Width, screen.Height));
             try
             {

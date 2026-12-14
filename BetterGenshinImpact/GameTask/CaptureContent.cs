@@ -20,6 +20,7 @@ public class CaptureContent : IDisposable
     public ImageRegion CaptureRectArea { get; }
     
     public GameUiCategory CurrentGameUiCategory;
+    internal bool IsGameUiCategoryEvaluated;
 
     public CaptureContent(Mat image, int frameIndex, double interval)
     {

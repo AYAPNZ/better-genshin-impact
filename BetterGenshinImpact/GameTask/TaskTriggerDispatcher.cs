@@ -19,6 +19,7 @@ using BetterGenshinImpact.GameTask.AutoPathing;
 using BetterGenshinImpact.GameTask.AutoPick;
 using BetterGenshinImpact.GameTask.AutoSkip;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
+using BetterGenshinImpact.GameTask.Common.Element.Assets;
 using BetterGenshinImpact.GameTask.Runtime;
 using Fischless.GameCapture.Graphics;
 using BetterGenshinImpact.Service;
@@ -131,7 +132,7 @@ namespace BetterGenshinImpact.GameTask
         private RECT _gameRect = RECT.Empty;
         private bool _prevGameActive;
 
-        private DateTime _prevManualGc = DateTime.MinValue;
+        private volatile bool _paimonTemplateConfirmed;
 
         /// <summary>
         /// 截图器停止或游戏已退出。由 GameRuntimeService 订阅并停止运行环境
@@ -253,6 +254,7 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         public void Start(GameRuntime runtime, int interval = 50)
         {
+            _paimonTemplateConfirmed = false;
             ArgumentNullException.ThrowIfNull(runtime);
             ChatUiHotkeyGuard.Reset();
             _runtime = runtime;
@@ -283,6 +285,7 @@ namespace BetterGenshinImpact.GameTask
         /// </summary>
         public void Stop()
         {
+            _paimonTemplateConfirmed = false;
             _timer.Stop();
             GameRuntime? runtime;
             lock (_unfreezeLock)
@@ -311,6 +314,7 @@ namespace BetterGenshinImpact.GameTask
 
         public void StopTimer()
         {
+            _paimonTemplateConfirmed = false;
             if (_timer.Enabled)
             {
                 _timer.Stop();
@@ -357,6 +361,7 @@ namespace BetterGenshinImpact.GameTask
                 var alive = window.IsAlive;
                 if (!gameCapture.IsCapturing || !alive)
                 {
+                    _paimonTemplateConfirmed = false;
                     if (!ReferenceEquals(_runtime, runtime))
                     {
                         // 本轮调度期间运行环境已被主动停止并释放，不是游戏退出
@@ -383,6 +388,7 @@ namespace BetterGenshinImpact.GameTask
                 // 如果是最小化状态，直接不进行截图
                 if (window.IsMinimized)
                 {
+                    _paimonTemplateConfirmed = false;
                     FrozenStateDetector.CancelBackgroundEscape();
                     ChatUiHotkeyGuard.Reset();
                     PictureInPictureService.Hide();
@@ -400,7 +406,11 @@ namespace BetterGenshinImpact.GameTask
                 var active = window.IsForeground;
                 if (!active)
                 {
-                    if (window.RequiresForeground) FrozenStateDetector.CancelBackgroundEscape();
+                    if (window.RequiresForeground)
+                    {
+                        _paimonTemplateConfirmed = false;
+                        FrozenStateDetector.CancelBackgroundEscape();
+                    }
                     ChatUiHotkeyGuard.Reset();
 
                     if (_prevGameActive)
@@ -491,6 +501,7 @@ namespace BetterGenshinImpact.GameTask
 
                 if (bitmap == null)
                 {
+                    _paimonTemplateConfirmed = false;
                     _logger.LogWarning("截图失败!");
                     return;
                 }
@@ -518,7 +529,21 @@ namespace BetterGenshinImpact.GameTask
 
                 // 循环执行所有触发器 有独占状态的触发器的时候只执行独占触发器
                 using var content = new CaptureContent(bitmap, _frameIndex, _timer.Interval);
-                ChatUiHotkeyGuard.UpdateVisualState(Bv.DetectChatUi(content.CaptureRectArea));
+                var paimonBright = Bv.IsPaimonBright(content.CaptureRectArea);
+                if (!paimonBright || (!active && window.RequiresForeground))
+                {
+                    _paimonTemplateConfirmed = false;
+                }
+                else if (!_paimonTemplateConfirmed)
+                {
+                    using var paimon = content.CaptureRectArea.Find(ElementRecognition.Get("PaimonMenu", content.CaptureRectArea));
+                    _paimonTemplateConfirmed = paimon.IsExist();
+                }
+
+                var isSteadyWorldMainUi = paimonBright && _paimonTemplateConfirmed;
+                ChatUiHotkeyGuard.UpdateVisualState(!isSteadyWorldMainUi || ChatUiHotkeyGuard.ShouldBlockHotkey(null)
+                    ? Bv.DetectChatUi(content.CaptureRectArea)
+                    : default(ChatUiDetectionResult));
 
                 pickup?.AcceptSample(pickupSample, content.CaptureRectArea,
                     (!active && window.RequiresForeground) || RunnerContext.Instance.IsSuspend,
@@ -549,7 +574,10 @@ namespace BetterGenshinImpact.GameTask
                 if (needRunTriggers.Count > 0)
                 {
                     // 判断当前UI
-                    content.CurrentGameUiCategory = Bv.WhichGameUiForTriggers(content.CaptureRectArea);
+                    content.CurrentGameUiCategory = isSteadyWorldMainUi && PrevGameUiCategory == GameUiCategory.Unknown
+                        ? GameUiCategory.Unknown
+                        : Bv.WhichGameUiForTriggers(content.CaptureRectArea);
+                    content.IsGameUiCategoryEvaluated = true;
                     
                     if (content.CurrentGameUiCategory != PrevGameUiCategory)
                     {
@@ -577,12 +605,6 @@ namespace BetterGenshinImpact.GameTask
             finally
             {
                 tickMetrics.EndProcessing();
-
-                if ((DateTime.Now - _prevManualGc).TotalSeconds > 2)
-                {
-                    GC.Collect();
-                    _prevManualGc = DateTime.Now;
-                }
 
                 if (hasLock)
                 {
@@ -782,6 +804,7 @@ namespace BetterGenshinImpact.GameTask
                     window.IsMinimized,
                     active || IsForegroundOwnedByBetterGiOrGame(window),
                     currentRect));
+                _paimonTemplateConfirmed = false;
                 return true;
             }
 

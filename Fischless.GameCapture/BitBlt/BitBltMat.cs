@@ -1,12 +1,13 @@
 ﻿using OpenCvSharp;
 using OpenCvSharp.Internal;
+using System.Threading;
 
 namespace Fischless.GameCapture.BitBlt;
 
 public class BitBltMat : Mat
 {
     private readonly BitBltSession _session;
-    private readonly IntPtr _data;
+    private IntPtr _data;
 
     private BitBltMat(IntPtr ptr, BitBltSession session, IntPtr data)
     {
@@ -26,7 +27,15 @@ public class BitBltMat : Mat
 
     protected override void DisposeUnmanaged()
     {
-        base.DisposeUnmanaged();
-        _session.ReleaseBuffer(_data);
+        var data = Interlocked.Exchange(ref _data, IntPtr.Zero);
+        if (data == IntPtr.Zero) return;
+        try
+        {
+            base.DisposeUnmanaged();
+        }
+        finally
+        {
+            _session.ReleaseBuffer(data);
+        }
     }
 }

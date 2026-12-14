@@ -19,6 +19,7 @@
     "ItemFull": {
       "type": "TemplateMatch",
       "template": "itemFull.png",
+      "roi": "rect(500 * s, 450 * s, 920 * s, 200 * s)",
       "draw": false
     }
   }

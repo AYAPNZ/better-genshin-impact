@@ -81,13 +81,23 @@ internal class GameTaskManager
             throw new FileNotFoundException($"未找到{featName}中的{assertName}文件");
         }
 
-        var mat = Mat.FromStream(File.OpenRead(filePath), flags);
-        if (systemInfo.GameScreenSize.Width != 1920)
-        {
-            mat = ResizeHelper.Resize(mat, systemInfo.AssetScale);
-        }
+        using var stream = File.OpenRead(filePath);
+        var mat = Mat.FromStream(stream, flags);
+        return systemInfo.GameScreenSize.Width == 1920 ? mat : ResizeAsset(mat, systemInfo.AssetScale);
+    }
 
-        return mat;
+    internal static Mat ResizeAsset(Mat source, double scale)
+    {
+        Mat? resized = null;
+        try
+        {
+            resized = ResizeHelper.Resize(source, scale);
+            return resized;
+        }
+        finally
+        {
+            if (!ReferenceEquals(source, resized)) source.Dispose();
+        }
     }
 
     /// <summary>
@@ -119,14 +129,6 @@ internal class GameTaskManager
 
         using var stream = File.OpenRead(filePath);
         var mat = Mat.FromStream(stream, flags);
-        if (captureWidth < 1920)
-        {
-            using (mat)
-            {
-                return ResizeHelper.Resize(mat, captureWidth / 1920d);
-            }
-        }
-
-        return mat;
+        return captureWidth < 1920 ? ResizeAsset(mat, captureWidth / 1920d) : mat;
     }
 }

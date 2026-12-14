@@ -119,6 +119,7 @@ public partial class AutoSkipTrigger : ITaskTrigger
     /// <param name="options">脚本传入的 AutoSkipConfig，没有则为 null</param>
     public void OnEnabled(object? options)
     {
+        ClearOptionCache();
         var customConfig = options as AutoSkipConfig;
         _config = customConfig ?? _defaultConfig;
         // IsUseInteractionKey = _config.SelectChatOptionType == SelectChatOptionTypes.UseInteractionKey;
@@ -145,6 +146,7 @@ public partial class AutoSkipTrigger : ITaskTrigger
 
     public void OnDisabled()
     {
+        ClearOptionCache();
         ReleaseChooseOptionWait("触发器关闭");
         ResetPageCloseRecognition();
     }
@@ -228,7 +230,7 @@ public partial class AutoSkipTrigger : ITaskTrigger
         // 找左上角剧情自动的按钮
 
         var isPlaying = content.CurrentGameUiCategory == GameUiCategory.Talk
-                        || Bv.IsInTalkUi(content.CaptureRectArea); // 播放中
+                        || (!content.IsGameUiCategoryEvaluated && Bv.IsInTalkUi(content.CaptureRectArea)); // 播放中
 
         if (IsChooseOptionWaiting())
         {
@@ -646,6 +648,56 @@ public partial class AutoSkipTrigger : ITaskTrigger
         return false;
     }
 
+    private Mat? _cachedOptionGrayMat;
+    private Rect _cachedOptionRect;
+    private long _cachedOptionTime;
+    private List<(Rect Rect, string Text)> _cachedOptionResults = [];
+
+    private void ClearOptionCache()
+    {
+        _cachedOptionGrayMat?.Dispose();
+        _cachedOptionGrayMat = null;
+        _cachedOptionRect = default;
+        _cachedOptionTime = 0;
+        _cachedOptionResults.Clear();
+    }
+
+    private List<Region> ReadOptions(ImageRegion region, Rect ocrRect)
+    {
+        using var view = new Mat(region.SrcMat, ocrRect);
+        using var gray = view.CvtColor(ColorConversionCodes.BGR2GRAY);
+        if (_cachedOptionGrayMat != null && Environment.TickCount64 - _cachedOptionTime < 600
+            && _cachedOptionRect == ocrRect && _cachedOptionGrayMat.Size() == gray.Size())
+        {
+            using var diff = new Mat();
+            Cv2.Absdiff(gray, _cachedOptionGrayMat, diff);
+            Cv2.Threshold(diff, diff, 20, 255, ThresholdTypes.Binary);
+            if (Cv2.CountNonZero(diff) <= 30)
+            {
+                var restored = new List<Region>(_cachedOptionResults.Count);
+                foreach (var item in _cachedOptionResults)
+                {
+                    var result = region.Derive(item.Rect);
+                    result.Text = item.Text;
+                    restored.Add(result);
+                }
+                return restored;
+            }
+        }
+
+        var results = region.FindMulti(new RecognitionObject
+        {
+            RecognitionType = RecognitionTypes.Ocr,
+            RegionOfInterest = ocrRect
+        });
+        ClearOptionCache();
+        _cachedOptionGrayMat = gray.Clone();
+        _cachedOptionRect = ocrRect;
+        _cachedOptionTime = Environment.TickCount64;
+        foreach (var item in results) _cachedOptionResults.Add((item.ToRect(), item.Text));
+        return results;
+    }
+
     /// <summary>
     /// 新的对话选项选择
     ///
@@ -666,6 +718,7 @@ public partial class AutoSkipTrigger : ITaskTrigger
                 }
 
                 exclamationIconRa.Click();
+                ClearOptionCache();
                 AutoSkipLog("点击感叹号选项");
                 return true;
             }
@@ -681,15 +734,9 @@ public partial class AutoSkipTrigger : ITaskTrigger
             // 通过最下面的气泡框来文字识别
             var lowest = chatOptionResultList[0];
             var ocrRect = new Rect((int)(lowest.X + lowest.Width + 8 * assetScale), region.Height / 12,
-                (int)(535 * assetScale), (int)(lowest.Y + lowest.Height + 30 * assetScale - region.Height / 12d));
-            var ocrResList = region.FindMulti(new RecognitionObject
-            {
-                RecognitionType = RecognitionTypes.Ocr,
-                RegionOfInterest = ocrRect
-            });
-            //using var ocrMat = new Mat(region.SrcGreyMat, ocrRect);
-            //// Cv2.ImWrite("log/ocrMat.png", ocrMat);
-            //var ocrRes = OcrFactory.Paddle.OcrResult(ocrMat);
+                (int)(535 * assetScale), (int)(lowest.Y + lowest.Height + 30 * assetScale - region.Height / 12d)).ClampTo(region.SrcMat);
+            if (ocrRect.Width <= 0 || ocrRect.Height <= 0) return true;
+            var ocrResList = ReadOptions(region, ocrRect);
 
             // 删除为空的结果 和 纯英文的结果
             var rs = new List<Region>();
@@ -774,8 +821,8 @@ public partial class AutoSkipTrigger : ITaskTrigger
                     // 橙色选项
                     foreach (var item in rs)
                     {
-                        var textMat = item.ToImageRegion().SrcMat;
-                        if (IsOrangeOption(textMat))
+                        using var option = item.ToImageRegion();
+                        if (IsOrangeOption(option.SrcMat))
                         {
                             if (_config.AutoGetDailyRewardsEnabled && (item.Text.Contains("每日") || item.Text.Contains("委托")))
                             {
@@ -904,6 +951,7 @@ public partial class AutoSkipTrigger : ITaskTrigger
             region.Click();
         }
 
+        ClearOptionCache();
         AutoSkipLog(region.Text);
         return true;
     }

@@ -749,9 +749,22 @@ public partial class PathExecutor
             return;
         }
 
-        using var region = CaptureToRectArea();
-        if (Bv.CurrentAvatarIsLowHp(region) && !(await TryPartyHealing() && Bv.CurrentAvatarIsLowHp(region)))
+        bool isLowHp, reviveClicked;
+        using (var region = CaptureToRectArea())
         {
+            isLowHp = Bv.CurrentAvatarIsLowHp(region);
+            reviveClicked = !isLowHp && Bv.ClickIfInReviveModal(region);
+        }
+
+        if (isLowHp)
+        {
+            if (await TryPartyHealing())
+            {
+                await Delay(150, ct);
+                using var afterHeal = CaptureToRectArea();
+                if (!Bv.CurrentAvatarIsLowHp(afterHeal)) return;
+            }
+
             Logger.LogInformation("当前角色血量过低，去七天神像恢复");
             await TpStatueOfTheSeven();
             if (waypoint.Type == WaypointType.Teleport.Code)
@@ -760,7 +773,7 @@ public partial class PathExecutor
             }
             throw new RetryException("回血完成后重试路线");
         }
-        else if (Bv.ClickIfInReviveModal(region))
+        else if (reviveClicked)
         {
             await Bv.WaitForMainUi(ct); // 等待主界面加载完成
             Logger.LogInformation("复苏完成");
@@ -862,7 +875,7 @@ public partial class PathExecutor
             }
 
             using var screen = CaptureToRectArea();
-            (position, _) = await GetPositionAndTime(screen, waypoint, allowPreviousPosition: false);
+            (position, _, _) = await GetPositionAndTime(screen, waypoint, allowPreviousPosition: false);
             if (position != default)
             {
                 break;
@@ -899,7 +912,7 @@ public partial class PathExecutor
         while (true)
         {
             using var initialScreen = CaptureToRectArea();
-            (position, additionalTimeInMs) = await GetPositionAndTime(initialScreen, waypoint,
+            (position, additionalTimeInMs, _) = await GetPositionAndTime(initialScreen, waypoint,
                 allowPreviousPosition: false, stopOnPositionLoss: true);
             if (position != default)
             {
@@ -949,7 +962,7 @@ public partial class PathExecutor
             EndJudgment(screen);
 
             // position = await GetPosition(screen, waypoint);
-            (position, additionalTimeInMs) = await GetPositionAndTime(screen, waypoint,
+            (position, additionalTimeInMs, var orientation) = await GetPositionAndTime(screen, waypoint,
                 allowPreviousPosition: false, stopOnPositionLoss: true);
             if (position == default)
             {
@@ -1001,7 +1014,7 @@ public partial class PathExecutor
             // 旋转视角
             targetOrientation = Navigation.GetTargetOrientation(waypoint, position);
             //执行旋转
-            var diff = _rotateTask.RotateToApproach(targetOrientation, screen);
+            var diff = RotateFromFrame(_rotateTask, targetOrientation, screen, orientation);
             // 进入MoveTo超过2秒且至少5帧后才启用旋转纠正（绕过起步阶段的抖动）
             if ((DateTime.UtcNow - moveToStartTime).TotalSeconds > 2 && num >= 5)
             {
@@ -1543,11 +1556,19 @@ public partial class PathExecutor
     //
     public bool GetPositionAndTimeSuspendFlag = false;
     // 赶路时遇到拒识立即停止前进，调用方可要求以新定位替代历史坐标。
-    private async Task<(Point2f point,int additionalTimeInMs)> GetPositionAndTime(
+    private static float RotateFromFrame(CameraRotateTask task, float target, ImageRegion screen,
+        (float Angle, float Confidence) orientation)
+    {
+        return orientation.Confidence >= 0.2f && float.IsFinite(orientation.Confidence) && float.IsFinite(orientation.Angle)
+            ? task.RotateToApproach(target, orientation.Angle)
+            : task.RotateToApproach(target, screen);
+    }
+
+    private async Task<(Point2f point, int additionalTimeInMs, (float Angle, float Confidence) orientation)> GetPositionAndTime(
         ImageRegion imageRegion, WaypointForTrack waypoint, bool allowPreviousPosition = true, bool stopOnPositionLoss = false)
     {
         
-        var position = Navigation.GetPosition(imageRegion, waypoint.MapName, waypoint.MapMatchMethod);
+        var position = Navigation.GetPosition(imageRegion, waypoint.MapName, waypoint.MapMatchMethod, out var orientation);
         int time = 0;
         if (position == default)
         {
@@ -1581,6 +1602,7 @@ public partial class PathExecutor
                     Logger.LogInformation(@$"未识别到具体路径，取上次点位");
                 }
             }else if (waypoint.Misidentification.HandlingMode == "mapRecognition"){
+                orientation = default;
                 //大地图识别坐标
                 DateTime start = DateTime.Now;
                 TpTask tpTask = new TpTask(ct);
@@ -1620,7 +1642,7 @@ public partial class PathExecutor
         }
 
         //Logger.LogDebug("识别到路径："+position.X+","+position.Y);
-        return (position,time);
+        return (position, time, orientation);
     }
 
     private async Task WaitUntilRotatedTo(int targetOrientation, int maxDiff)
@@ -1673,32 +1695,32 @@ public partial class PathExecutor
 
     private async Task AutoSkip()
     {
-        using var ra = CaptureToRectArea();
-        var disabledUiButtonRa = ra.Find(GetAutoSkipRecognitionObject("DisabledUiButton", ra));
-        if (disabledUiButtonRa.IsExist())
+        using (var ra = CaptureToRectArea())
+        using (var button = ra.Find(GetAutoSkipRecognitionObject("DisabledUiButton", ra)))
         {
-            Logger.LogWarning("进入剧情，自动点击剧情直到结束");
+            if (!button.IsExist()) return;
+        }
 
-            if (_autoSkipTrigger == null)
-            {
-                _autoSkipTrigger = new AutoSkipTrigger(new AutoSkipConfig
-                {
-                    Enabled = true,
-                    QuicklySkipConversationsEnabled = true, // 快速点击过剧情
-                    ClosePopupPagedEnabled = true,
-                    ClickChatOption = "优先选择最后一个选项",
-                });
-                // 这个实例由路径追踪自己驱动，不经过调度器，需要手动进入启用状态
-                _autoSkipTrigger.OnEnabled(null);
-            }
+        Logger.LogWarning("进入剧情，自动点击剧情直到结束");
+        _autoSkipTrigger ??= new AutoSkipTrigger(new AutoSkipConfig
+        {
+            Enabled = true,
+            QuicklySkipConversationsEnabled = true, // 快速点击过剧情
+            ClosePopupPagedEnabled = true,
+            ClickChatOption = "优先选择最后一个选项",
+        });
 
+        // 路径追踪直接驱动触发器，每轮剧情单独管理启停。
+        try
+        {
+            _autoSkipTrigger.OnEnabled(null);
             int noDisabledUiButtonTimes = 0;
 
             while (true)
             {
                 using var captureContent = new CaptureContent(CaptureToRectArea());
                 var currentCapture = captureContent.CaptureRectArea;
-                disabledUiButtonRa = currentCapture.Find(GetAutoSkipRecognitionObject("DisabledUiButton", currentCapture));
+                using var disabledUiButtonRa = currentCapture.Find(GetAutoSkipRecognitionObject("DisabledUiButton", currentCapture));
                 if (disabledUiButtonRa.IsExist())
                 {
                     _autoSkipTrigger.OnCapture(captureContent);
@@ -1716,6 +1738,10 @@ public partial class PathExecutor
 
                 await Delay(210, ct);
             }
+        }
+        finally
+        {
+            _autoSkipTrigger.OnDisabled();
         }
     }
 
@@ -1765,7 +1791,7 @@ public partial class PathExecutor
                 }
 
                 using var screen = CaptureToRectArea();
-                position = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod);
+                position = Navigation.GetPosition(screen, waypoint.MapName, waypoint.MapMatchMethod, out var orientation);
                 if (position == new Point2f())
                 {
                     // 坐标识别失败，下一帧重试
@@ -1782,7 +1808,7 @@ public partial class PathExecutor
 
                 // 边走边转向目标点
                 var currentOrientation = Navigation.GetTargetOrientation(waypoint, position);
-                rotateTask.RotateToApproach(currentOrientation, screen);
+                RotateFromFrame(rotateTask, currentOrientation, screen, orientation);
 
                 await Delay(50, ct);
             }

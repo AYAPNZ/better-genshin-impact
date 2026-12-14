@@ -47,6 +47,10 @@ public class Navigation
         return _instance.GetPosition(imageRegion, mapName, mapMatchMethod);
     }
 
+    internal static Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
+        out (float Angle, float Confidence) orientation)
+        => _instance.GetPosition(imageRegion, mapName, mapMatchMethod, out orientation);
+
     /// <summary>
     /// 稳定获取当前位置坐标，优先使用全地图匹配，适用于不需要高效率但需要高稳定性的场景
     /// </summary>

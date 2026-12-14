@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using OpenCvSharp;
@@ -35,7 +35,8 @@ public class BitBltSession : IDisposable
     private readonly int _bufferSize;
 
     // Bitmap 内存池
-    private readonly ConcurrentStack<IntPtr> _bufferPool = [];
+    private readonly Stack<IntPtr> _bufferPool = new(8);
+    private volatile bool _disposed;
 
     // 窗口原宽高
     public int Width { get; }
@@ -45,7 +46,7 @@ public class BitBltSession : IDisposable
     ///     不是所有的失效情况都能被检测到
     /// </summary>
     /// <returns></returns>
-    public bool Invalid => _hWnd.IsNull || _hdcSrc.IsInvalid || _hdcDest.IsInvalid || _hBitmap.IsInvalid || _bitsPtr == 0;
+    public bool Invalid => _disposed || _hWnd.IsNull || _hdcSrc.IsInvalid || _hdcDest.IsInvalid || _hBitmap.IsInvalid || _bitsPtr == 0;
 
     public BitBltSession(HWND hWnd, int w, int h)
     {
@@ -156,6 +157,7 @@ public class BitBltSession : IDisposable
     {
         lock (_lockObject)
         {
+            if (_disposed) return null;
             // 截图
             var success = Gdi32.BitBlt(_hdcDest, 0, 0, Width, Height,
                 _hdcSrc, 0, 0, Gdi32.RasterOperationMode.SRCCOPY);
@@ -163,19 +165,27 @@ public class BitBltSession : IDisposable
 
             // 新Mat
             var buffer = AcquireBuffer();
-            var step = Width * 3;
-            if (_stride == step)
+            try
             {
-                Buffer.MemoryCopy(_bitsPtr.ToPointer(), buffer.ToPointer(), _bufferSize, _bufferSize);
-            }
-            else
-            {
-                for (var i = 0; i < Height; i++)
+                var step = Width * 3;
+                if (_stride == step)
                 {
-                    Buffer.MemoryCopy((void*)(_bitsPtr + _stride * i), (void*)(buffer + step * i), step, step);
+                    Buffer.MemoryCopy(_bitsPtr.ToPointer(), buffer.ToPointer(), _bufferSize, _bufferSize);
                 }
+                else
+                {
+                    for (var i = 0; i < Height; i++)
+                    {
+                        Buffer.MemoryCopy((void*)(_bitsPtr + _stride * i), (void*)(buffer + step * i), step, step);
+                    }
+                }
+                return BitBltMat.FromPixelData(this, Height, Width, MatType.CV_8UC3, buffer, step);
             }
-            return BitBltMat.FromPixelData(this, Height, Width, MatType.CV_8UC3, buffer, step);
+            catch
+            {
+                ReleaseBuffer(buffer);
+                throw;
+            }
         }
     }
 
@@ -191,7 +201,13 @@ public class BitBltSession : IDisposable
 
     public void ReleaseBuffer(IntPtr buffer)
     {
-        _bufferPool.Push(buffer);
+        lock (_lockObject)
+        {
+            if (_disposed || _bufferPool.Count >= 8)
+                Marshal.FreeHGlobal(buffer);
+            else
+                _bufferPool.Push(buffer);
+        }
     }
 
     /// <summary>
@@ -199,6 +215,8 @@ public class BitBltSession : IDisposable
     /// </summary>
     private void ReleaseResources()
     {
+        if (_disposed) return;
+        _disposed = true;
         Gdi32.GdiFlush();
 
         if (!_oldBitmap.IsNull)
@@ -230,7 +248,7 @@ public class BitBltSession : IDisposable
 
         _bitsPtr = IntPtr.Zero;
 
-        foreach (var buffer in _bufferPool)
+        while (_bufferPool.TryPop(out var buffer))
         {
             Marshal.FreeHGlobal(buffer);
         }

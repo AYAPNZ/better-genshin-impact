@@ -103,8 +103,9 @@ internal static class ImageRegionReferenceSearchHelper
 
         if (!HasReferenceSearch(ro))
         {
-            effectiveRegionOfInterest = ro.RegionOfInterest;
-            return true;
+            if (ro.RegionOfInterest == default) return true;
+            effectiveRegionOfInterest = ro.RegionOfInterest.ClampTo(imageRegion.SrcMat);
+            return effectiveRegionOfInterest.Width > 0 && effectiveRegionOfInterest.Height > 0;
         }
 
         if (!CanUseReferenceSearch(imageRegion))

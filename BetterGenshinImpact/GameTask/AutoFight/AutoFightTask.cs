@@ -32,19 +32,19 @@ public class AutoFightTask : ISoloTask
 {
     internal static async Task<bool> TryHandleRevivePopupAsync(ImageRegion frame, CancellationToken ct)
     {
-        using var confirmBtn = frame.Find(RecognitionAssets.Get("AutoFight", "Confirm", frame));
-        if (!confirmBtn.IsExist())
+        if (!Bv.TryFindSingleReviveConfirm(frame, out var confirmRect))
         {
             return false;
         }
 
         Logger.LogInformation("派蒙模式：检测到复活弹窗，主动处理");
         await Delay(100, ct);
+        using var confirmBtn = frame.Derive(confirmRect);
         confirmBtn.Click();
         await Delay(300, ct);
 
         using var popupCheck2 = CaptureToRectArea();
-        if (Bv.ClickCancelButton(popupCheck2))
+        if (Bv.IsInRevivePrompt(popupCheck2) && Bv.ClickCancelButton(popupCheck2))
         {
             Logger.LogInformation("派蒙模式：复活药可能在CD，点击取消关闭弹窗");
             await Delay(200, ct);

@@ -3,7 +3,6 @@ using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Script;
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using BetterGenshinImpact.GameTask.Common;
 using BetterGenshinImpact.GameTask.Common.BgiVision;
@@ -63,8 +62,7 @@ public class GameLoadingTrigger : ITaskTrigger
     private bool biliLoginClicked = false;
     private (double x1080, double y1080)? lastAgreementClickPos = null;
     private DateTime _prevAgePromptOcrTime = DateTime.MinValue;
-    private bool _agePromptTextMatched = false;
-    private List<Region> _latestLoadingOcrRegions = [];
+
     /// <summary>
     /// 非联动启动时是否已尝试过返回主界面（首次尝试失败后，后续循环走原有逻辑）
     /// 和触发器实例一样按截图会话记录。
@@ -138,13 +136,13 @@ public class GameLoadingTrigger : ITaskTrigger
         if ((DateTime.Now - _prevAgePromptOcrTime).TotalMilliseconds >= 1000)
         {
             _prevAgePromptOcrTime = DateTime.Now;
-            _latestLoadingOcrRegions = content.CaptureRectArea.FindMulti(RecognitionObject.OcrThis);
-            if (_latestLoadingOcrRegions.Any(region =>
-                    region.Text.Contains("适龄") || region.Text.Contains("监护")))
+            var frame = content.CaptureRectArea;
+            using var agePopup = frame.Find(ElementRecognition.Get("BtnWhiteConfirm", frame));
+            if (!agePopup.IsEmpty())
             {
-                // 适龄提示窗口自动关闭
-                var agePopup = content.CaptureRectArea.Find(ElementRecognition.Get("BtnWhiteConfirm", content.CaptureRectArea));
-                if (!agePopup.IsEmpty() && !_runtimeToken.IsCancellationRequested)
+                var rect = new UiLayout1080(frame).Center(460, 240, 1000, 560);
+                using var prompt = frame.Find(RecognitionObject.Ocr(rect));
+                if ((prompt.Text.Contains("适龄") || prompt.Text.Contains("监护")) && !_runtimeToken.IsCancellationRequested)
                 {
                     agePopup.Click();
                     _logger.LogInformation("检测到适龄提示，自动点击确认");

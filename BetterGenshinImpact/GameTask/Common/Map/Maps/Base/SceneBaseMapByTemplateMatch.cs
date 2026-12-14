@@ -101,9 +101,12 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
     }
     
     public override Point2f GetMiniMapPosition(Mat colorMiniMapMat)
+        => GetMiniMapPosition(colorMiniMapMat, out _);
+
+    internal Point2f GetMiniMapPosition(Mat colorMiniMapMat, out (float Angle, float Confidence) orientation)
     {
         var result= new MatchResult();
-        var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat);
+        var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat, false, out orientation);
         using (miniMap)
         using (mask)
         {
@@ -125,23 +128,35 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
     }
 
     public Point2f GetMiniMapPosition(Mat colorMiniMapMat, float prevX, float prevY, int rank)
+        => GetMiniMapPosition(colorMiniMapMat, prevX, prevY, rank, out _);
+
+    internal Point2f GetMiniMapPosition(Mat colorMiniMapMat, float prevX, float prevY, out (float Angle, float Confidence) orientation)
+        => GetMiniMapPosition(colorMiniMapMat, prevX, prevY, 2, out orientation);
+
+    internal Point2f GetMiniMapPosition(Mat colorMiniMapMat, float prevX, float prevY, int rank,
+        out (float Angle, float Confidence) orientation)
     {
         if (prevX <= 0 || prevY <= 0)
         {
-            return GetMiniMapPosition(colorMiniMapMat);
+            return GetMiniMapPosition(colorMiniMapMat, out orientation);
         }
         bool enableWeatherFallback = ConfigService.Config?.PathingConditionConfig.UseWeatherResilientMiniMapMatch ?? true;
-        return MatchLocalWithDiagnostics(colorMiniMapMat, new Point2f(prevX, prevY), rank, enableWeatherFallback).ImagePos;
+        return MatchLocalWithDiagnostics(colorMiniMapMat, new Point2f(prevX, prevY), rank, enableWeatherFallback, out orientation).ImagePos;
     }
 
     /// <summary>用明确的锚点和天气开关回放同一条局部定位链路，执行 SqDiff 快速路径并按结构门控决定是否重搜。</summary>
     internal LocalMatchDiagnostics MatchLocalWithDiagnostics(
         Mat colorMiniMapMat, Point2f anchorImageCoord, int rank, bool enableWeatherFallback)
+        => MatchLocalWithDiagnostics(colorMiniMapMat, anchorImageCoord, rank, enableWeatherFallback, out _);
+
+    internal LocalMatchDiagnostics MatchLocalWithDiagnostics(
+        Mat colorMiniMapMat, Point2f anchorImageCoord, int rank, bool enableWeatherFallback,
+        out (float Angle, float Confidence) orientation)
     {
         var anchorWorld = ConvertImageCoordinatesToGenshinMapCoordinates(anchorImageCoord)!.Value;
         var previous = PrevSuccessResult;
         var curResult = new MatchResult();
-        var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat);
+        var (miniMap, mask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat, false, out orientation);
         using (miniMap)
         using (mask)
         using (var context = new MatchContext(miniMap, mask))
@@ -172,7 +187,12 @@ public abstract class SceneBaseMapByTemplateMatch : SceneBaseMap
             float radius = mask.Width / 2f;
             if (Cv2.CountNonZero(mask) < 0.25f * MathF.PI * radius * radius)
             {
-                var (recovered, recoveredMask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat, recoverBrightTerrain: true);
+                var (recovered, recoveredMask) = _miniMapPreprocessor.GetMiniMapAndMask(colorMiniMapMat, recoverBrightTerrain: true, out var retryOrientation);
+                if (float.IsFinite(retryOrientation.Confidence)
+                    && (!float.IsFinite(orientation.Confidence) || retryOrientation.Confidence > orientation.Confidence))
+                {
+                    orientation = retryOrientation;
+                }
                 using (recovered)
                 using (recoveredMask)
                 using (var recoveredContext = new MatchContext(recovered, recoveredMask))

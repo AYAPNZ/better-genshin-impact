@@ -309,6 +309,9 @@ public class SystemControl
             return true;
         }
 
+        var gameHandle = TaskContext.Instance().GameHandle;
+        if (gameHandle != 0 && User32.GetForegroundWindow() == gameHandle) return true;
+
         var name = GetActiveProcessName();
         if (string.IsNullOrEmpty(name))
         {
@@ -395,7 +398,8 @@ public class SystemControl
         {
             var hWnd = User32.GetForegroundWindow();
             _ = User32.GetWindowThreadProcessId(hWnd, out var pid);
-            var p = Process.GetProcessById((int)pid);
+            if (pid == 0) return null;
+            using var p = Process.GetProcessById((int)pid);
             return p.ProcessName;
         }
         catch

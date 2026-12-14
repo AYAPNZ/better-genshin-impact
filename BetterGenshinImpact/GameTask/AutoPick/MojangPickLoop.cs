@@ -9,6 +9,7 @@ using BetterGenshinImpact.Core.Input;
 using BetterGenshinImpact.Core.Config;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.Core.Recognition.OCR;
+using BetterGenshinImpact.Core.Recognition.OpenCv;
 using BetterGenshinImpact.Core.Simulator;
 using BetterGenshinImpact.GameTask.AutoPick.Assets;
 using BetterGenshinImpact.GameTask.Common;
@@ -126,13 +127,15 @@ public sealed class MojangPickLoop
 
         var region = content.CaptureRectArea;
         var itemFullRo = RecognitionAssets.Get("AutoPick", "ItemFull", region);
-        if (region.Find(itemFullRo).IsEmpty())
+        using var itemFullRa = region.Find(itemFullRo);
+        if (itemFullRa.IsEmpty())
         {
             return;
         }
 
         var scale = region.Width / 1920.0;
-        var textRect = new Rect((int)(BagFullTextX * scale), (int)(BagFullTextY * scale), (int)(BagFullTextW * scale), (int)(BagFullTextH * scale));
+        var textRect = new Rect((int)(BagFullTextX * scale), (int)(BagFullTextY * scale), (int)(BagFullTextW * scale), (int)(BagFullTextH * scale)).ClampTo(region.SrcMat);
+        if (textRect.Width <= 0 || textRect.Height <= 0) return;
 
         string ocrText;
         using (var textMat = new Mat(region.SrcMat, textRect))

@@ -265,7 +265,7 @@ public class LinneaMiningTask
         var capture = TaskContext.Instance().Runtime?.Capture
                       ?? throw new InvalidOperationException("截图器未初始化!");
         var image = CaptureGameImage(capture);
-        var ra = systemInfo.DesktopRectArea.Derive(image, systemInfo.CaptureAreaRect.X, systemInfo.CaptureAreaRect.Y);
+        using var ra = systemInfo.DesktopRectArea.Derive(image, systemInfo.CaptureAreaRect.X, systemInfo.CaptureAreaRect.Y);
 
         // SaveDebugImage(ra.SrcMat);
 

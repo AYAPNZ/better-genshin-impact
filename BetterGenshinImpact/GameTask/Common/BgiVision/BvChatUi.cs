@@ -34,24 +34,17 @@ public static partial class Bv
 {
     public static ChatUiDetectionResult DetectChatUi(ImageRegion region)
     {
-        using var backButton = region.Find(ElementRecognition.GetChatBackButton());
+        if (region.SrcMat.IsDisposed || region.SrcMat.Empty() || region.Width < 160 || region.Height < 90) return default;
+        using var backButton = region.Find(ElementRecognition.GetChatBackButton(region));
         var hasBackButton = backButton.IsExist();
-        var hasMoreButton = HasChatMoreButton(region);
+        if (!hasBackButton) return default;
         var hasAddConversationButton = HasChatAddConversationButton(region);
+        if (!hasAddConversationButton) return new ChatUiDetectionResult(ChatUiState.Closed, true, false, false, 0, false);
+
         var bottomCircleCount = CountChatBottomCircleButtons(region);
         var hasSendButton = HasChatSendButton(region);
+        var hasMoreButton = HasChatMoreButton(region);
         var hasInputControls = bottomCircleCount >= 2 || hasSendButton;
-
-        if (!hasBackButton || !hasAddConversationButton)
-        {
-            return new ChatUiDetectionResult(
-                ChatUiState.Closed,
-                hasBackButton,
-                hasMoreButton,
-                hasAddConversationButton,
-                bottomCircleCount,
-                hasSendButton);
-        }
 
         if (hasInputControls)
         {
@@ -82,28 +75,36 @@ public static partial class Bv
     private static bool HasChatMoreButton(ImageRegion region)
     {
         var scale = GetChatUiScale(region);
-        using var roi = region.DeriveCrop(region.Width - (int)Math.Round(280 * scale), 0, (int)Math.Round(250 * scale), (int)Math.Round(140 * scale));
+        var rect = new Rect(region.Width - (int)Math.Round(280 * scale), 0, (int)Math.Round(250 * scale), (int)Math.Round(140 * scale)).ClampTo(region.SrcMat);
+        if (rect.Width <= 0 || rect.Height <= 0) return false;
+        using var roi = region.DeriveCrop(rect);
         return HasEllipsisDots(roi.SrcMat, scale, detectDarkDots: true) || HasEllipsisDots(roi.SrcMat, scale, detectDarkDots: false);
     }
 
     private static bool HasChatAddConversationButton(ImageRegion region)
     {
         var scale = GetChatUiScale(region);
-        using var roi = region.DeriveCrop(0, region.Height - (int)Math.Round(260 * scale), (int)Math.Round(320 * scale), (int)Math.Round(260 * scale));
+        var rect = new Rect(0, region.Height - (int)Math.Round(260 * scale), (int)Math.Round(320 * scale), (int)Math.Round(260 * scale)).ClampTo(region.SrcMat);
+        if (rect.Width <= 0 || rect.Height <= 0) return false;
+        using var roi = region.DeriveCrop(rect);
         return HasBrightRoundedButton(roi.SrcMat, scale, minWidth: 28, maxWidth: 92, minHeight: 28, maxHeight: 92, minAspect: 0.72, maxAspect: 1.28);
     }
 
     private static int CountChatBottomCircleButtons(ImageRegion region)
     {
         var scale = GetChatUiScale(region);
-        using var roi = region.DeriveCrop((int)Math.Round(620 * scale), region.Height - (int)Math.Round(220 * scale), (int)Math.Round(760 * scale), (int)Math.Round(180 * scale));
+        var rect = new Rect((int)Math.Round(620 * scale), region.Height - (int)Math.Round(220 * scale), (int)Math.Round(760 * scale), (int)Math.Round(180 * scale)).ClampTo(region.SrcMat);
+        if (rect.Width <= 0 || rect.Height <= 0) return 0;
+        using var roi = region.DeriveCrop(rect);
         return CountBrightRoundedButtons(roi.SrcMat, scale, minWidth: 26, maxWidth: 92, minHeight: 26, maxHeight: 92, minAspect: 0.72, maxAspect: 1.28);
     }
 
     private static bool HasChatSendButton(ImageRegion region)
     {
         var scale = GetChatUiScale(region);
-        using var roi = region.DeriveCrop((int)Math.Round(820 * scale), region.Height - (int)Math.Round(220 * scale), (int)Math.Round(500 * scale), (int)Math.Round(180 * scale));
+        var rect = new Rect((int)Math.Round(820 * scale), region.Height - (int)Math.Round(220 * scale), (int)Math.Round(500 * scale), (int)Math.Round(180 * scale)).ClampTo(region.SrcMat);
+        if (rect.Width <= 0 || rect.Height <= 0) return false;
+        using var roi = region.DeriveCrop(rect);
         return HasBrightRoundedButton(roi.SrcMat, scale, minWidth: 90, maxWidth: 260, minHeight: 26, maxHeight: 92, minAspect: 1.45, maxAspect: 5.5);
     }
 

@@ -72,26 +72,48 @@ public class RunnerContext : Singleton<RunnerContext>
     /// 当前队伍角色信息
     /// </summary>
     private CombatScenes? _combatScenes;
+    private readonly object _combatLock = new();
+    private int _combatVersion;
 
     public async Task<CombatScenes?> GetCombatScenes(CancellationToken ct)
     {
-        if (_combatScenes == null)
+        int version;
+        lock (_combatLock)
         {
-            // 返回主界面再识别
-            var returnMainUiTask = new ReturnMainUiTask();
-            await returnMainUiTask.Start(ct);
-
-            await Delay(200, ct);
-
-            _combatScenes = new CombatScenes().InitializeTeam(CaptureToRectArea());
-            if (!_combatScenes.CheckTeamInitialized())
-            {
-                Logger.LogError("队伍角色识别失败");
-                _combatScenes = null;
-            }
+            var cached = Volatile.Read(ref _combatScenes);
+            if (cached != null) return cached;
+            version = _combatVersion;
         }
 
-        return _combatScenes;
+        await new ReturnMainUiTask().Start(ct);
+        await Delay(200, ct);
+        using var region = CaptureToRectArea();
+        var candidate = new CombatScenes();
+        bool published = false;
+        try
+        {
+            candidate.InitializeTeam(region);
+            if (!candidate.CheckTeamInitialized())
+            {
+                Logger.LogError("队伍角色识别失败");
+                return Volatile.Read(ref _combatScenes);
+            }
+
+            lock (_combatLock)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (version == _combatVersion && _combatScenes == null)
+                {
+                    Volatile.Write(ref _combatScenes, candidate);
+                    published = true;
+                }
+                return Volatile.Read(ref _combatScenes);
+            }
+        }
+        finally
+        {
+            if (!published) candidate.Dispose();
+        }
     }
 
     /// <summary>
@@ -118,7 +140,12 @@ public class RunnerContext : Singleton<RunnerContext>
 
     public void ClearCombatScenes()
     {
-        _combatScenes = null;
+        lock (_combatLock)
+        {
+            _combatVersion++;
+            // 已发布的实例仍可能由执行中的任务持有，只撤销缓存引用。
+            Volatile.Write(ref _combatScenes, null);
+        }
     }
 
     /// <summary>
@@ -132,7 +159,7 @@ public class RunnerContext : Singleton<RunnerContext>
             PartyName = null;
         }
 
-        _combatScenes = null;
+        ClearCombatScenes();
         IsSuspend = false;
         isAutoFetchDispatch = false;
         SuspendableDictionary.Clear();
@@ -145,7 +172,7 @@ public class RunnerContext : Singleton<RunnerContext>
     {
         IsContinuousRunGroup = false;
         PartyName = null;
-        _combatScenes = null;
+        ClearCombatScenes();
         IsSuspend = false;
         isAutoFetchDispatch = false;
         SuspendableDictionary.Clear();
@@ -224,7 +251,7 @@ public class RunnerContext : Singleton<RunnerContext>
     }
     public void stop()
     {
-        _combatScenes = null;
+        ClearCombatScenes();
     }
 
     /// <summary>
@@ -241,15 +268,15 @@ public class RunnerContext : Singleton<RunnerContext>
             return;
         }
 
-        var scenes = _combatScenes;
-        if (scenes == null)
+        lock (_combatLock)
         {
-            return;
-        }
+            var scenes = _combatScenes;
+            if (scenes == null) return;
 
-        foreach (var avatar in scenes.GetAvatars())
-        {
-            avatar.ShiftCdBy(frozen);
+            foreach (var avatar in scenes.GetAvatars())
+            {
+                avatar.ShiftCdBy(frozen);
+            }
         }
     }
 }

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using BetterGenshinImpact.Core.Recognition;
 using BetterGenshinImpact.GameTask.Model;
@@ -24,19 +25,33 @@ public static class ElementRecognition
         return RecognitionAssets.Get(@"Common\Element", objectName);
     }
 
+    private static readonly Dictionary<(int Width, int Height), RecognitionObject> ChatBackButtons = new();
+
     public static RecognitionObject GetChatBackButton()
     {
-        var systemInfo = TaskContext.Instance().SystemInfo;
-        var assetScale = systemInfo.AssetScale;
-        return new RecognitionObject
+        var size = TaskContext.Instance().SystemInfo.ScaleMax1080PCaptureRect;
+        return GetChatBackButton(size.Width, size.Height);
+    }
+
+    public static RecognitionObject GetChatBackButton(Region region) => GetChatBackButton(region.Width, region.Height);
+
+    private static RecognitionObject GetChatBackButton(int width, int height)
+    {
+        lock (ChatBackButtons)
         {
-            Name = "ChatBackButton",
-            RecognitionType = RecognitionTypes.TemplateMatch,
-            TemplateImageMat = GameTaskManager.LoadAssetImage(@"UseRedeemCode", "esc_return_button.png", systemInfo),
-            RegionOfInterest = new Rect(0, 0, (int)(220 * assetScale), (int)(160 * assetScale)),
-            Threshold = 0.72,
-            DrawOnWindow = false
-        }.InitTemplate();
+            if (ChatBackButtons.TryGetValue((width, height), out var cached)) return cached;
+            var scale = Math.Min(width / 1920d, height / 1080d);
+            var template = GameTaskManager.LoadAssetImage("UseRedeemCode", "esc_return_button.png", 1920, 1080);
+            return ChatBackButtons[(width, height)] = new RecognitionObject
+            {
+                Name = "ChatBackButton",
+                RecognitionType = RecognitionTypes.TemplateMatch,
+                TemplateImageMat = GameTaskManager.ResizeAsset(template, scale),
+                RegionOfInterest = new Rect(0, 0, Math.Min(width, (int)(220 * scale)), Math.Min(height, (int)(160 * scale))),
+                Threshold = 0.72,
+                DrawOnWindow = false
+            }.InitTemplate();
+        }
     }
 
     public static IReadOnlyList<RecognitionObject> GetIndexList(Region region)

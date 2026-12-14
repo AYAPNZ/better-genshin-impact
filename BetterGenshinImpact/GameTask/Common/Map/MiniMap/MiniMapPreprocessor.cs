@@ -40,6 +40,9 @@ public class MiniMapPreprocessor : IDisposable
 
     /// <summary>生成坐标模板及有效区，天气重试可恢复大块浅色地形。</summary>
     internal (Mat, Mat) GetMiniMapAndMask(Mat miniMap, bool recoverBrightTerrain)
+        => GetMiniMapAndMask(miniMap, recoverBrightTerrain, out _);
+
+    internal (Mat, Mat) GetMiniMapAndMask(Mat miniMap, bool recoverBrightTerrain, out (float Angle, float Confidence) orientation)
     {
         //Debug.WriteLine($"输入图片尺寸为{miniMap.Size()} 类型为 {miniMap.Type()}");
         lock (_bufferLock)
@@ -49,7 +52,11 @@ public class MiniMapPreprocessor : IDisposable
             var (src, mask) = _maskCalculator.Process1(resized ?? miniMap, recoverBrightTerrain);
             using (src)
             {
+                var needsBrightRecoveryForCamera = useNew && !recoverBrightTerrain
+                    && Cv2.CountNonZero(mask) > mask.Rows * mask.Cols * 0.60f;
                 var (angle, confidence) = _coCalculator.PredictRotation(src, mask, useNew);
+                // 仅禁止复用视角，定位仍使用本轮角度生成掩膜。
+                orientation = needsBrightRecoveryForCamera ? default : (angle, confidence);
                 return _maskCalculator.Process2(confidence > 0.001f ? angle : null);
             }
         }

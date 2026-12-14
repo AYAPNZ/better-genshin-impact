@@ -30,10 +30,18 @@ public class NavigationInstance
     public (float X, float Y) GetTpPriorPosition() => (_tpPriorX, _tpPriorY);
 
     public Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod)
+        => GetPosition(imageRegion, mapName, mapMatchMethod, out _);
+
+    internal Point2f GetPosition(ImageRegion imageRegion, string mapName, string mapMatchMethod,
+        out (float Angle, float Confidence) orientation)
     {
         using var colorMat = new Mat(imageRegion.SrcMat, MapAssets.Get(imageRegion).MimiMapRect);
         var captureTime = DateTime.UtcNow;
-        var p = MapManager.GetMap(mapName, mapMatchMethod).GetMiniMapPosition(colorMat, _prevX, _prevY);
+        var map = MapManager.GetMap(mapName, mapMatchMethod);
+        orientation = default;
+        var p = map is SceneBaseMapByTemplateMatch templateMap
+            ? templateMap.GetMiniMapPosition(colorMat, _prevX, _prevY, out orientation)
+            : map.GetMiniMapPosition(colorMat, _prevX, _prevY);
         if (p != default && captureTime > _captureTime)
         {
             (_prevX, _prevY) = (p.X, p.Y);
